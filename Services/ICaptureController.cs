@@ -14,8 +14,11 @@ namespace CaptionScribe.Services
         event EventHandler? CaptureStateChanged;
 
         bool IsRunning { get; }
+        bool HasRecordedAudio { get; }
         bool IsAudioCapturing { get; }
         bool AudioFailed { get; }
+        AudioStopReason AudioStopReason { get; }
+        bool AudioBudgetNearLimit { get; }
         float AudioLevel { get; }
         int TranscriptLineCount { get; }
         string AutoSavePath { get; }

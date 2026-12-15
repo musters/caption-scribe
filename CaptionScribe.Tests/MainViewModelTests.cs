@@ -321,6 +321,69 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
+        public async Task MainWindow_TopmostFollowsTheSavedPreferenceAndLiveChanges()
+        {
+            var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    var ctx = new Ctx();
+                    ctx.Settings.AlwaysOnTop = false;
+                    var vm = ctx.Build();
+                    var window = new Views.MainWindow { DataContext = vm, AllowClose = true };
+                    try
+                    {
+                        // Process deferred XAML bindings without showing a desktop window.
+                        window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+                        Assert.False(window.Topmost);
+                        vm.ToggleAlwaysOnTop();
+                        Assert.True(window.Topmost);
+                        ctx.Dialogs.ShowSettingsResult = true;
+                        ctx.Dialogs.ApplySettings = settings => settings.AlwaysOnTop = false;
+                        vm.SettingsCommand.Execute(null);
+                        Assert.False(window.Topmost);
+                    }
+                    finally { window.Close(); }
+                    result.SetResult();
+                }
+                catch (Exception ex) { result.SetException(ex); }
+                finally { System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            await result.Task;
+        }
+
+        [Fact]
+        public void AlwaysOnTop_TrayAndSettingsNotifyTheWindowAndPersistBothDirections()
+        {
+            var ctx = new Ctx();
+            ctx.Controller.IsRunning = true;
+            var vm = ctx.Build();
+            int changes = 0;
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(vm.AlwaysOnTop)) changes++;
+            };
+
+            vm.ToggleAlwaysOnTop();
+            Assert.False(ctx.Settings.AlwaysOnTop);
+            vm.ToggleAlwaysOnTop();
+            Assert.True(ctx.Settings.AlwaysOnTop);
+            Assert.Equal(2, ctx.SettingsService.SaveCalls);
+            Assert.Equal(0, ctx.Controller.ApplySettingsCalls);
+            Assert.Equal(0, ctx.Controller.StopCalls);
+
+            ctx.Dialogs.ApplySettings = settings => settings.AlwaysOnTop = false;
+            ctx.Dialogs.ShowSettingsResult = true;
+            vm.SettingsCommand.Execute(null);
+            Assert.False(vm.AlwaysOnTop);
+            Assert.Equal(3, changes);
+            Assert.Equal(3, ctx.SettingsService.SaveCalls);
+        }
+
+        [Fact]
         public void OpenSettings_AppliesAndSaves_WhenConfirmed()
         {
             var ctx = new Ctx();
@@ -464,6 +527,90 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
+        public async Task Stop_FailedAudioSave_KeepsSessionForRetry()
+        {
+            string dir = Directory.CreateTempSubdirectory("ScribeRetry-").FullName;
+            try
+            {
+                var ctx = new Ctx();
+                ctx.Controller.TranscriptText = "keep this";
+                ctx.Controller.TranscriptLineCount = 1;
+                ctx.Controller.IsRunning = true;
+                ctx.Controller.AudioWavPath = Path.Combine(dir, "scribe-a.wav");
+                ctx.Controller.MicWavPath = Path.Combine(dir, "scribe-a-mic.wav");
+                foreach (string path in new[] { ctx.Controller.AudioWavPath, ctx.Controller.MicWavPath })
+                {
+                    using var writer = new PcmWavWriter(path, 8000, 1);
+                    writer.Write(new byte[160]);
+                }
+                using var budget = new AudioDiskBudget(() => dir, 500, Core.Logging.NullLog.Instance);
+                ctx.Controller.AudioBudget = budget;
+                ctx.Dialogs.SaveFilePathResult = Path.Combine(dir, "out.txt");
+                var vm = ctx.Build();
+                vm.StopCommand.Execute(null);
+                await AwaitBusy(vm);
+                Assert.Contains("Audio not saved", ctx.Dialogs.LastInfoMessage);
+                Assert.Equal(0, ctx.Controller.ClearCalls);
+                Assert.Equal("keep this", ctx.Files.LastContent);
+                Assert.True(vm.SaveCommand.CanExecute(null));
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public async Task Stop_OnlyAudio_ExportsWithoutEmptyTranscript()
+        {
+            string dir = Directory.CreateTempSubdirectory("ScribeOnlyAudio-").FullName;
+            try
+            {
+                var ctx = new Ctx();
+                ctx.Controller.IsRunning = true;
+                ctx.Controller.AudioWavPath = Path.Combine(dir, "scribe-live.wav");
+                using (var writer = new PcmWavWriter(ctx.Controller.AudioWavPath, 8000, 1))
+                    writer.Write(new byte[160]);
+                ctx.Dialogs.SaveFilePathResult = Path.Combine(dir, "meeting.mp3");
+                var vm = ctx.Build();
+                Assert.True(vm.SaveCommand.CanExecute(null));
+                Assert.False(vm.CopyCommand.CanExecute(null));
+                vm.StopCommand.Execute(null);
+                await AwaitBusy(vm);
+                Assert.Equal(0, ctx.Files.Writes);
+                Assert.Single(Directory.GetFiles(dir, "meeting.*"));
+                Assert.Equal(1, ctx.Controller.ClearCalls);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public async Task Save_WhenBudgetExhausted_WarnsAndKeepsTranscript()
+        {
+            string dir = Directory.CreateTempSubdirectory("CaptionScribeSave-").FullName;
+            try
+            {
+                var ctx = new Ctx();
+                ctx.Controller.TranscriptText = "keep this";
+                ctx.Controller.TranscriptLineCount = 1;
+                ctx.Controller.AudioWavPath = Path.Combine(dir, "scribe-live.wav");
+                using var writer = new PcmWavWriter(ctx.Controller.AudioWavPath, 8000, 1);
+                writer.Write(new byte[800]);
+                writer.FlushHeader();
+                using var budget = new AudioDiskBudget(() => dir, AudioAutoSave.BytesPerGb,
+                    Core.Logging.NullLog.Instance, _ => AudioAutoSave.BytesPerGb);
+                ctx.Controller.AudioBudget = budget;
+                ctx.Dialogs.SaveFilePathResult = Path.Combine(dir, "meeting.txt");
+                var vm = ctx.Build();
+
+                Assert.True(await vm.SaveAsync());
+
+                Assert.Equal("keep this", ctx.Files.LastContent);
+                Assert.Contains("audio disk budget (1 GB)", ctx.Dialogs.LastInfoMessage);
+                Assert.Empty(Directory.GetFiles(dir, "export-*.tmp.wav"));
+                Assert.Single(Directory.GetFiles(dir));
+            }
+            finally { Directory.Delete(dir, recursive: true); }
+        }
+
+        [Fact]
         public async Task Save_WithUsefulAudio_OffersFolderGroup_AndWritesAudioBesideTranscript()
         {
             var dir = Path.Combine(Path.GetTempPath(), "CaptionScribeSaveAudio", Guid.NewGuid().ToString("N"));
@@ -478,6 +625,7 @@ namespace CaptionScribe.Tests
                 ctx.Controller.TranscriptText = "hi";
                 ctx.Controller.TranscriptLineCount = 1;
                 ctx.Controller.AudioWavPath = wav;
+                ctx.Settings.AutoSaveDirectory = dir;
                 ctx.Dialogs.GroupInFolderResult = false;
                 ctx.Dialogs.SaveFilePathResult = Path.Combine(dir, "meeting.txt");
                 var vm = ctx.Build();
@@ -507,8 +655,10 @@ namespace CaptionScribe.Tests
 
                 var ctx = new Ctx();
                 ctx.Controller.TranscriptLineCount = 1;
+                ctx.Controller.TranscriptText = "Weekly sync";
                 ctx.Controller.SessionStartedAt = new DateTime(2026, 8, 26, 9, 30, 0);
                 ctx.Controller.AudioWavPath = wav;
+                ctx.Settings.AutoSaveDirectory = dir;
                 ctx.Dialogs.MeetingTitleResult = "Weekly Sync";
                 ctx.Dialogs.GroupInFolderResult = true;
                 ctx.Dialogs.SaveFilePathResult = Path.Combine(dir, "meeting.txt");
@@ -519,6 +669,7 @@ namespace CaptionScribe.Tests
 
                 string folder = Path.Combine(dir, "2026-08-26-Meeting-09-30-Weekly Sync");
                 Assert.Equal(Path.Combine(folder, "meeting.txt"), ctx.Files.LastPath);
+                Assert.Equal("Weekly sync", ctx.Files.LastContent);
                 Assert.True(
                     File.Exists(Path.Combine(folder, "meeting.mp3")) ||
                     File.Exists(Path.Combine(folder, "meeting.m4a")) ||
@@ -818,6 +969,60 @@ namespace CaptionScribe.Tests
             Assert.Equal("Capturing… Audio unavailable.", vm.StatusText);
             Assert.True(vm.IsAudioMeterVisible);
             Assert.False(vm.IsAudioMeterLive);
+        }
+
+        [Fact]
+        public void Status_WhenAudioHitsWavLimit_ExplainsAudioStopped()
+        {
+            var ctx = new Ctx();
+            ctx.Settings.Region = SomeRegion();
+            ctx.Settings.EnableCaptureAudio = true;
+            ctx.Controller.IsRunning = true;
+            ctx.Controller.AudioStopReason = AudioStopReason.SizeCap;
+            var vm = ctx.Build();
+
+            Assert.Equal("Capturing… Audio stopped: file size limit reached.", vm.StatusText);
+        }
+
+        [Fact]
+        public void Status_WhenAudioBudgetIsReached_ExplainsAudioStopped()
+        {
+            var ctx = new Ctx();
+            ctx.Settings.Region = SomeRegion();
+            ctx.Settings.EnableCaptureAudio = true;
+            ctx.Controller.IsRunning = true;
+            ctx.Controller.AudioStopReason = AudioStopReason.Budget;
+            var vm = ctx.Build();
+
+            Assert.Equal("Capturing… Audio stopped: audio disk budget (10 GB) reached.", vm.StatusText);
+        }
+
+        [Fact]
+        public void Status_WhenAudioBudgetNearLimit_AddsWarningSuffix()
+        {
+            var ctx = new Ctx();
+            ctx.Settings.Region = SomeRegion();
+            ctx.Settings.EnableCaptureAudio = true;
+            ctx.Controller.IsRunning = true;
+            ctx.Controller.IsAudioCapturing = true;
+            ctx.Controller.AudioBudgetNearLimit = true;
+            var vm = ctx.Build();
+
+            Assert.Equal("Capturing captions and audio… Audio disk budget almost full.", vm.StatusText);
+        }
+
+        [Fact]
+        public void Status_WhenOneAudioStreamStopsButAnotherStillCaptures_ReportsRecording()
+        {
+            var ctx = new Ctx();
+            ctx.Settings.Region = SomeRegion();
+            ctx.Settings.EnableCaptureAudio = true;
+            ctx.Controller.IsRunning = true;
+            ctx.Controller.IsAudioCapturing = true;
+            ctx.Controller.AudioStopReason = AudioStopReason.SizeCap;
+            var vm = ctx.Build();
+
+            Assert.Equal("Capturing captions and audio… Press Spacebar to Pause.", vm.StatusText);
         }
 
         [Fact]

@@ -1,161 +1,336 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
+using Windows.Media.Editing;
 using Windows.Media.MediaProperties;
 using Windows.Media.Transcoding;
 using Windows.Storage;
 
 namespace CaptionScribe.Services
 {
+    internal readonly record struct AudioSaveResult(string? Path, string? Warning, bool Partial = false);
+
     /// <summary>Copies or transcodes an autosave WAV to a listening file next to the transcript.</summary>
     internal static class AudioExport
     {
         public static bool HasUsefulWav(string? path)
         {
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path))
                 return false;
-            return new FileInfo(path).Length > PcmWavWriter.HeaderSize;
+            try { return new FileInfo(path).Length > PcmWavWriter.HeaderSize; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
 
-        public static string? TrySaveListeningFile(string? wavPath, string destBaseWithoutExtension, string? micWavPath = null)
+        public static IReadOnlyList<string> UsefulWavs(IReadOnlyList<string> paths, bool recorded = false)
         {
-            bool hasLoop = HasUsefulWav(wavPath);
-            bool hasMic = HasUsefulWav(micWavPath);
-            if (!hasLoop && !hasMic)
-                return null;
+            // A new part can still be header-only. Keep any missing middle
+            // parts so OpenSource rejects the track instead of shifting time.
+            for (int i = paths.Count - 1; i >= 0; i--)
+            {
+                if (!HasUsefulWav(paths[i]))
+                {
+                    // A lost recording must surface as a failed export. Only
+                    // an actual header-only tail can safely be ignored.
+                    if (recorded && !File.Exists(paths[i])) return paths;
+                    continue;
+                }
+                if (i == paths.Count - 1)
+                    return paths;
+                var prefix = new string[i + 1];
+                for (int j = 0; j <= i; j++)
+                    prefix[j] = paths[j];
+                return prefix;
+            }
+            return recorded ? paths : Array.Empty<string>();
+        }
 
-            string? loopSnapshot = null;
-            string? micSnapshot = null;
-            string? mixed = null;
+        public static AudioSaveResult TrySaveListeningFile(string? wavPath, string destBaseWithoutExtension,
+            string? micWavPath = null, string? tempDir = null, Func<string, string, bool>? transcode = null)
+        {
+            var loopPaths = string.IsNullOrWhiteSpace(wavPath) ? Array.Empty<string>() : new[] { wavPath };
+            var micPaths = string.IsNullOrWhiteSpace(micWavPath) ? Array.Empty<string>() : new[] { micWavPath };
+            return TrySaveListeningFiles(loopPaths, micPaths, destBaseWithoutExtension, tempDir,
+                transcode is null ? null : (paths, destination) => paths.Count == 1 && transcode(paths[0], destination));
+        }
+
+        public static AudioSaveResult TrySaveListeningFiles(IReadOnlyList<string> wavPaths,
+            IReadOnlyList<string> micWavPaths, string destBaseWithoutExtension, string? tempDir = null,
+            Func<IReadOnlyList<string>, string, bool>? transcode = null, AudioDiskBudget? budget = null,
+            Action? sealPausedAudio = null)
+        {
+            using var loop = OpenSource(wavPaths);
+            using var mic = OpenSource(micWavPaths);
+            if (loop is null && mic is null)
+                return new AudioSaveResult(null, "Audio could not be saved.");
+
+            string? warning = loop is null && wavPaths.Count > 0
+                ? "Meeting audio could not be included in the saved file."
+                : mic is null && micWavPaths.Count > 0
+                    ? "Microphone audio could not be included in the saved file." : null;
+            string prefix = "export-" + Guid.NewGuid().ToString("N") + "-";
+            if (budget != null && !budget.TryBeginExport(prefix, TemporaryBytes(loop, mic)))
+            {
+                // Seal the paused writer before validating read-only access.
+                // A later resume starts a fresh part.
+                if (loop == null || mic == null)
+                    sealPausedAudio?.Invoke();
+                var paths = loop != null ? wavPaths : micWavPaths;
+                if ((loop is null || mic is null) && TryOpenPcm16Sequence(paths, FileShare.Read, out var closed))
+                {
+                    using (closed)
+                        return SaveSources(paths, destBaseWithoutExtension, transcode, warning);
+                }
+                return new AudioSaveResult(null,
+                    $"Audio not saved: audio disk budget ({budget.LimitBytes / (double)AudioAutoSave.BytesPerGb:0.##} GB) reached.");
+            }
+
+            var loopSnapshots = new List<string>();
+            var micSnapshots = new List<string>();
+            IReadOnlyList<string> mixed = Array.Empty<string>();
             try
             {
-                if (hasLoop)
+                tempDir = string.IsNullOrWhiteSpace(tempDir) ? Path.GetTempPath() : tempDir;
+                Directory.CreateDirectory(tempDir);
+                loop?.Snapshot(loopSnapshots, tempDir, prefix);
+                mic?.Snapshot(micSnapshots, tempDir, prefix);
+                IReadOnlyList<string> sources = loopSnapshots.Count == 0 ? micSnapshots : loopSnapshots;
+                if (loopSnapshots.Count > 0 && micSnapshots.Count > 0)
                 {
-                    string path = CreateTemporaryWavPath(destBaseWithoutExtension);
-                    if (TryCreateStableSnapshot(wavPath!, path))
-                        loopSnapshot = path;
+                    if (TryMixWavSegments(loopSnapshots, micSnapshots, tempDir, out var mixedPaths, prefix))
+                        sources = mixed = mixedPaths;
                     else
-                        try { File.Delete(path); } catch { /* ignore */ }
+                        warning = "Microphone could not be mixed; saved meeting audio only.";
                 }
-                if (hasMic)
-                {
-                    string path = CreateTemporaryWavPath(destBaseWithoutExtension);
-                    if (TryCreateStableSnapshot(micWavPath!, path))
-                        micSnapshot = path;
-                    else
-                        try { File.Delete(path); } catch { /* ignore */ }
-                }
-                if (loopSnapshot is null && micSnapshot is null)
-                    return null;
-
-                string source = loopSnapshot ?? micSnapshot!;
-                if (loopSnapshot is not null && micSnapshot is not null)
-                {
-                    mixed = CreateTemporaryWavPath(destBaseWithoutExtension);
-                    if (TryMixWav(loopSnapshot, micSnapshot, mixed))
-                        source = mixed;
-                }
-
-                if (TryTranscode(source, destBaseWithoutExtension + ".mp3",
-                        () => MediaEncodingProfile.CreateMp3(AudioEncodingQuality.Auto)))
-                    return destBaseWithoutExtension + ".mp3";
-                if (TryTranscode(source, destBaseWithoutExtension + ".m4a",
-                        () => MediaEncodingProfile.CreateM4a(AudioEncodingQuality.Auto)))
-                    return destBaseWithoutExtension + ".m4a";
-
-                string wavDest = destBaseWithoutExtension + ".wav";
-                File.Copy(source, wavDest, overwrite: true);
-                return wavDest;
+                return SaveSources(sources, destBaseWithoutExtension, transcode, warning);
             }
             finally
             {
-                if (mixed is not null)
-                    try { File.Delete(mixed); } catch { /* ignore */ }
-                if (loopSnapshot is not null)
-                    try { File.Delete(loopSnapshot); } catch { /* ignore */ }
-                if (micSnapshot is not null)
-                    try { File.Delete(micSnapshot); } catch { /* ignore */ }
+                DeleteFiles(mixed);
+                DeleteFiles(loopSnapshots);
+                DeleteFiles(micSnapshots);
+                budget?.EndExport();
+            }
+        }
+
+        private static Pcm16Sequence? OpenSource(IReadOnlyList<string> paths)
+            => TryOpenPcm16Sequence(paths, FileShare.ReadWrite, out var source) ? source : null;
+
+        private static long TemporaryBytes(Pcm16Sequence? loop, Pcm16Sequence? mic)
+        {
+            long bytes = (loop?.SnapshotBytes ?? 0) + (mic?.SnapshotBytes ?? 0);
+            if (loop == null || mic == null)
+                return bytes;
+            long data = MixedFrames(loop, mic) * loop.BlockAlign;
+            long parts = (data + AudioAutoSave.SegmentBytes - 1) / AudioAutoSave.SegmentBytes;
+            return bytes + data + parts * PcmWavWriter.HeaderSize;
+        }
+
+        private static long MixedFrames(Pcm16Sequence loop, Pcm16Sequence mic)
+            => Math.Max(loop.TotalDataBytes / loop.BlockAlign,
+                (mic.TotalDataBytes / mic.BlockAlign * loop.SampleRate + mic.SampleRate - 1) / mic.SampleRate);
+
+        private static AudioSaveResult SaveSources(IReadOnlyList<string> sources, string destBaseWithoutExtension,
+            Func<IReadOnlyList<string>, string, bool>? transcode, string? warning)
+        {
+            foreach (string extension in new[] { ".mp3", ".m4a" })
+            {
+                string destination = destBaseWithoutExtension + extension;
+                string pending = destBaseWithoutExtension + "." + Guid.NewGuid().ToString("N") + extension;
+                try
+                {
+                    bool saved = transcode != null ? transcode(sources, pending)
+                        : TryTranscodeSegments(sources, pending, () => extension == ".mp3"
+                            ? MediaEncodingProfile.CreateMp3(AudioEncodingQuality.Auto)
+                            : MediaEncodingProfile.CreateM4a(AudioEncodingQuality.Auto));
+                    if (!saved || !File.Exists(pending) || new FileInfo(pending).Length == 0)
+                        continue;
+                    File.Move(pending, destination, overwrite: true);
+                    return new AudioSaveResult(destination, warning, warning != null);
+                }
+                finally
+                {
+                    try { File.Delete(pending); } catch { /* best effort */ }
+                }
+            }
+
+            WavPublication.Publish(sources, destBaseWithoutExtension);
+            bool partial = warning != null;
+            if (sources.Count > 1)
+                warning = (warning + " Audio was saved as numbered WAV parts because no single-file encoder was available.").Trim();
+            return new AudioSaveResult(destBaseWithoutExtension + ".wav", warning, partial);
+        }
+
+        private static void DeleteFiles(IEnumerable<string> paths)
+        {
+            foreach (string path in paths)
+                try { File.Delete(path); } catch { /* ignore */ }
+        }
+
+        private static string CreateTemporaryPartPath(string firstPart, int partNumber)
+        {
+            const string suffix = ".tmp.wav";
+            string fileName = Path.GetFileName(firstPart);
+            string stem = fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                ? fileName[..^suffix.Length]
+                : Path.GetFileNameWithoutExtension(firstPart);
+            return Path.Combine(Path.GetDirectoryName(firstPart) ?? "",
+                stem + "-part" + partNumber + suffix);
+        }
+
+        private static bool TryTranscodeSegments(IReadOnlyList<string> sources, string destPath,
+            Func<MediaEncodingProfile> profile)
+        {
+            if (sources.Count == 1)
+                return TryTranscode(sources[0], destPath, profile);
+            try
+            {
+                string? dir = Path.GetDirectoryName(destPath);
+                if (string.IsNullOrEmpty(dir))
+                    return false;
+                Directory.CreateDirectory(dir);
+                var folder = StorageFolder.GetFolderFromPathAsync(dir).AsTask().GetAwaiter().GetResult();
+                var destination = folder.CreateFileAsync(Path.GetFileName(destPath), CreationCollisionOption.ReplaceExisting)
+                    .AsTask().GetAwaiter().GetResult();
+                var composition = new MediaComposition();
+                foreach (string source in sources)
+                {
+                    var file = StorageFile.GetFileFromPathAsync(source).AsTask().GetAwaiter().GetResult();
+                    composition.Clips.Add(MediaClip.CreateFromFileAsync(file).AsTask().GetAwaiter().GetResult());
+                }
+                var result = composition.RenderToFileAsync(destination, MediaTrimmingPreference.Precise, profile())
+                    .AsTask().GetAwaiter().GetResult();
+                return result == TranscodeFailureReason.None && File.Exists(destPath) && new FileInfo(destPath).Length > 0;
+            }
+            catch
+            {
+                try { File.Delete(destPath); } catch { /* ignore */ }
+                return false;
             }
         }
 
         internal static bool TryCreateStableSnapshot(string sourcePath, string snapshotPath)
         {
-            if (!TryOpenPcm16(sourcePath, FileShare.ReadWrite, out var source))
+            if (!Pcm16Sequence.TryOpen(new[] { sourcePath }, FileShare.ReadWrite, out var source))
                 return false;
             using (source)
-            using (var writer = new PcmWavWriter(snapshotPath, source.SampleRate, source.Channels))
-            {
-                const int chunkBytes = 64 * 1024;
-                int alignedChunkBytes = chunkBytes - chunkBytes % source.BlockAlign;
-                var buffer = new byte[alignedChunkBytes];
-                long remaining = source.DataBytes;
-                while (remaining > 0)
-                {
-                    int requested = (int)Math.Min(buffer.Length, remaining);
-                    int read = ReadFully(source.Stream, buffer, requested);
-                    if (read != requested || !writer.Write(buffer.AsSpan(0, read)))
-                        return false;
-                    remaining -= read;
-                }
-                return true;
-            }
+                return source.CopySingle(snapshotPath);
         }
 
-        private static string CreateTemporaryWavPath(string destBaseWithoutExtension)
-            => destBaseWithoutExtension + "." + Guid.NewGuid().ToString("N") + ".tmp.wav";
+        private static string CreateTemporaryWavPath(string tempDir, string prefix)
+            => Path.Combine(tempDir, prefix + Guid.NewGuid().ToString("N") + ".tmp.wav");
 
         public static bool TryMixWav(string loopPath, string micPath, string destPath)
         {
-            if (!TryOpenPcm16(loopPath, FileShare.Read, out var loop))
+            string dir = Path.GetDirectoryName(Path.GetFullPath(destPath))!;
+            if (!TryMixWavSegments(new[] { loopPath }, new[] { micPath }, dir, out var outputs))
+                return false;
+            try
+            {
+                if (outputs.Count != 1)
+                    return false;
+                File.Move(outputs[0], destPath, overwrite: true);
+                return true;
+            }
+            finally { DeleteFiles(outputs); }
+        }
+
+        internal static bool TryMixWavSegments(IReadOnlyList<string> loopPaths, IReadOnlyList<string> micPaths,
+            string tempDir, out IReadOnlyList<string> outputPaths, string prefix = "export-")
+        {
+            outputPaths = Array.Empty<string>();
+            if (!TryOpenPcm16Sequence(loopPaths, FileShare.Read, out var loop))
                 return false;
             using (loop)
             {
-                if (!TryOpenPcm16(micPath, FileShare.Read, out var mic))
+                if (!TryOpenPcm16Sequence(micPaths, FileShare.Read, out var mic))
                     return false;
                 using (mic)
                 {
-                    using var writer = new PcmWavWriter(destPath, loop.SampleRate, loop.Channels);
                     const int chunkFrames = 4096;
                     int loopStep = loop.BlockAlign;
                     int micStep = mic.BlockAlign;
-                    long loopFrames = loop.DataBytes / loopStep;
-                    var loopBuf = new byte[chunkFrames * loopStep];
-                    var destBuf = new byte[chunkFrames * loopStep];
-                    var micBuf = new byte[Math.Max(micStep, chunkFrames * 4 * micStep)];
+                    long loopFrames = loop.TotalDataBytes / loopStep;
+                    long micFrames = mic.TotalDataBytes / micStep;
+                    long totalFrames = MixedFrames(loop, mic);
+                    var loopBuffer = new byte[chunkFrames * loopStep];
+                    var destBuffer = new byte[chunkFrames * loopStep];
+                    var micBuffer = new byte[Math.Max(micStep, chunkFrames * 4 * micStep)];
+                    var outputs = new List<string>();
+                    string firstPath = CreateTemporaryWavPath(tempDir, prefix);
+                    outputs.Add(firstPath);
+                    PcmWavWriter? writer = null;
+                    long segmentDataBytes = 0;
                     long frame = 0;
-                    while (frame < loopFrames)
+                    bool succeeded = false;
+                    try
                     {
-                        int n = (int)Math.Min(chunkFrames, loopFrames - frame);
-                        int loopBytes = n * loopStep;
-                        if (ReadFully(loop.Stream, loopBuf, loopBytes) != loopBytes)
-                            break;
-                        long micStart = loop.SampleRate <= 0 ? 0 : frame * mic.SampleRate / loop.SampleRate;
-                        long micEnd = loop.SampleRate <= 0 ? 0 : (frame + n) * mic.SampleRate / loop.SampleRate;
-                        int micCount = (int)Math.Max(0, micEnd - micStart + 1);
-                        int micBytes = 0;
-                        long micFramesTotal = micStep == 0 ? 0 : mic.DataBytes / micStep;
-                        if (micCount > 0 && micStart < micFramesTotal)
+                        writer = new PcmWavWriter(firstPath, loop.SampleRate, loop.Channels);
+                        while (frame < totalFrames)
                         {
-                            mic.Stream.Position = mic.DataStart + micStart * micStep;
-                            long remaining = mic.DataStart + mic.DataBytes - mic.Stream.Position;
-                            int want = (int)Math.Min((long)micCount * micStep, remaining);
-                            if (want > 0)
+                            int n = (int)Math.Min(chunkFrames, totalFrames - frame);
+                            int loopBytes = n * loopStep;
+                            long loopAvailableFrames = Math.Max(0, Math.Min(n, loopFrames - frame));
+                            int loopReadBytes = (int)loopAvailableFrames * loopStep;
+                            if (loopReadBytes > 0 && loop.ReadAtBytes(frame * loopStep, loopBuffer, loopReadBytes) != loopReadBytes)
+                                return false;
+                            loopBuffer.AsSpan(loopReadBytes, loopBytes - loopReadBytes).Clear();
+
+                            long micStart = frame * mic.SampleRate / loop.SampleRate;
+                            long micEnd = (frame + n) * mic.SampleRate / loop.SampleRate;
+                            int micCount = (int)Math.Max(0, micEnd - micStart + 1);
+                            int micBytes = 0;
+                            if (micCount > 0 && micStart < micFrames)
                             {
-                                if (want > micBuf.Length)
-                                    micBuf = new byte[want];
-                                micBytes = ReadFully(mic.Stream, micBuf, want);
+                                long micAvailableFrames = Math.Min(micCount, micFrames - micStart);
+                                micBytes = (int)micAvailableFrames * micStep;
+                                int wanted = (int)Math.Min((long)micCount * micStep, int.MaxValue);
+                                if (wanted > micBuffer.Length)
+                                    micBuffer = new byte[wanted];
+                                micBytes = Math.Min(micBytes, wanted);
+                                if (mic.ReadAtBytes(micStart * micStep, micBuffer, micBytes) != micBytes)
+                                    return false;
                             }
+
+                            MixPcm16(loopBuffer.AsSpan(0, loopBytes), loop.Channels, loop.SampleRate,
+                                micBuffer.AsSpan(0, micBytes), mic.Channels, mic.SampleRate,
+                                destBuffer.AsSpan(0, loopBytes), frame, micStart);
+                            if (segmentDataBytes + loopBytes > AudioAutoSave.SegmentBytes)
+                            {
+                                writer.CloseForRollover();
+                                int part = outputs.Count + 1;
+                                string next = CreateTemporaryPartPath(firstPath, part);
+                                outputs.Add(next);
+                                writer = new PcmWavWriter(next, loop.SampleRate, loop.Channels);
+                                segmentDataBytes = 0;
+                            }
+                            if (!writer.Write(destBuffer.AsSpan(0, loopBytes)))
+                                return false;
+                            segmentDataBytes += loopBytes;
+                            frame += n;
                         }
-                        MixPcm16(loopBuf.AsSpan(0, loopBytes), loop.Channels, loop.SampleRate,
-                            micBuf.AsSpan(0, micBytes), mic.Channels, mic.SampleRate,
-                            destBuf.AsSpan(0, loopBytes), frame, micStart);
-                        if (!writer.Write(destBuf.AsSpan(0, loopBytes)))
-                            break;
-                        frame += n;
+                        writer.Dispose();
+                        writer = null;
+                        if (frame == 0)
+                            return false;
+                        outputPaths = outputs;
+                        succeeded = true;
+                        return true;
                     }
-                    return frame > 0;
+                    finally
+                    {
+                        writer?.Dispose();
+                        if (!succeeded)
+                            DeleteFiles(outputs);
+                    }
                 }
             }
+        }
+
+        internal static bool TryOpenPcm16Sequence(IReadOnlyList<string> paths, FileShare share,
+            out Pcm16Sequence sequence)
+        {
+            return Pcm16Sequence.TryOpen(paths, share, out sequence);
         }
 
         internal static byte[] MixPcm16(byte[] loopPcm, int loopCh, int loopRate, byte[] micPcm, int micCh, int micRate)
@@ -198,108 +373,6 @@ namespace CaptionScribe.Services
                     BinaryPrimitives.WriteInt16LittleEndian(dest.Slice(i * loopStep + ch * 2, 2), (short)sum);
                 }
             }
-        }
-
-        private static int ReadFully(Stream stream, byte[] buffer, int count)
-        {
-            int total = 0;
-            while (total < count)
-            {
-                int n = stream.Read(buffer, total, count - total);
-                if (n <= 0)
-                    break;
-                total += n;
-            }
-            return total;
-        }
-
-        private static bool TryOpenPcm16(string path, FileShare share, out Pcm16File file)
-        {
-            file = null!;
-            var fs = new FileStream(path, FileMode.Open, FileAccess.Read, share);
-            try
-            {
-                if (fs.Length < PcmWavWriter.HeaderSize)
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                using var r = new BinaryReader(fs, System.Text.Encoding.ASCII, leaveOpen: true);
-                if (new string(r.ReadChars(4)) != "RIFF")
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                r.ReadInt32();
-                if (new string(r.ReadChars(4)) != "WAVE" || new string(r.ReadChars(4)) != "fmt ")
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                int fmtSize = r.ReadInt32();
-                short format = r.ReadInt16();
-                short channels = r.ReadInt16();
-                int sampleRate = r.ReadInt32();
-                r.ReadInt32();
-                r.ReadInt16();
-                short bits = r.ReadInt16();
-                if (fmtSize > 16)
-                    r.ReadBytes(fmtSize - 16);
-                if (format != 1 || bits != 16 || channels < 1)
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                if (new string(r.ReadChars(4)) != "data")
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                r.ReadUInt32();
-                if (sampleRate <= 0)
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                long dataStart = fs.Position;
-                long dataBytes = Math.Min(fs.Length - dataStart, PcmWavWriter.MaxDataBytes);
-                int blockAlign = channels * 2;
-                dataBytes -= dataBytes % blockAlign;
-                if (dataBytes <= 0)
-                {
-                    fs.Dispose();
-                    return false;
-                }
-                file = new Pcm16File(fs, sampleRate, channels, dataStart, dataBytes);
-                return true;
-            }
-            catch
-            {
-                fs.Dispose();
-                return false;
-            }
-        }
-
-        private sealed class Pcm16File : IDisposable
-        {
-            public Pcm16File(FileStream stream, int sampleRate, int channels, long dataStart, long dataBytes)
-            {
-                Stream = stream;
-                SampleRate = sampleRate;
-                Channels = channels;
-                BlockAlign = channels * 2;
-                DataStart = dataStart;
-                DataBytes = dataBytes;
-            }
-
-            public FileStream Stream { get; }
-            public int SampleRate { get; }
-            public int Channels { get; }
-            public int BlockAlign { get; }
-            public long DataStart { get; }
-            public long DataBytes { get; }
-
-            public void Dispose() => Stream.Dispose();
         }
 
         private static bool TryTranscode(string sourcePath, string destPath, Func<MediaEncodingProfile> profile)

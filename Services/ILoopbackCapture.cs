@@ -10,8 +10,8 @@ namespace CaptionScribe.Services
         int BitsPerSample { get; }
         int MaxPacketBytes { get; }
 
-        /// <summary>Copy one mix-format packet into <paramref name="buffer"/>. Returns bytes copied; 0 if none.</summary>
-        int Read(byte[] buffer, out int frames);
+        /// <summary>Copy one packet; qpc100ns is the first frame's QPC position or -1 if unavailable.</summary>
+        int Read(byte[] buffer, out int frames, out long qpc100ns, out bool discontinuity);
     }
 
     internal interface ILoopbackCaptureFactory

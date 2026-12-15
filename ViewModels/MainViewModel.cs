@@ -59,7 +59,7 @@ namespace CaptionScribe.ViewModels
             NewScribeCommand = new RelayCommand(NewScribe, () => !IsCapturing && !IsBusy);
             SaveCommand = new RelayCommand(Save, () => HasContent && !IsBusy);
             ClearCommand = new RelayCommand(Clear, () => HasContent && !IsBusy);
-            CopyCommand = new RelayCommand(Copy, () => HasContent && !IsBusy);
+            CopyCommand = new RelayCommand(Copy, () => _controller.TranscriptLineCount > 0 && !IsBusy);
             PlayCommand = new RelayCommand(Play, () => !IsBusy && !_lastCapturing);
             PauseCommand = new RelayCommand(Pause, () => !IsBusy && _lastCapturing);
             PlayPauseCommand = new RelayCommand(ToggleActive, () => !IsBusy);
@@ -104,7 +104,7 @@ namespace CaptionScribe.ViewModels
         public bool IsAudioMeterVisible => IsCapturing && _settings.EnableCaptureAudio;
         public bool IsAudioMeterLive => IsCapturing && _controller.IsAudioCapturing;
         public float AudioLevel { get => _audioLevel; private set => SetProperty(ref _audioLevel, value); }
-        public bool HasContent => _controller.TranscriptLineCount > 0;
+        public bool HasContent => _controller.TranscriptLineCount > 0 || _controller.HasRecordedAudio;
         public bool ShowIdleOverlay => !IsCapturing && !HasContent && !IsBusy;
         public string PlayPauseToolTip => IsCapturing ? "Pause capturing" : "Start capturing";
         public bool IsBusy => _isBusy;
@@ -123,6 +123,21 @@ namespace CaptionScribe.ViewModels
                 if (value) Play();
                 else Pause();
             }
+        }
+
+        public bool AlwaysOnTop => _settings.AlwaysOnTop;
+
+        public void ToggleAlwaysOnTop()
+        {
+            _settings.AlwaysOnTop = !AlwaysOnTop;
+            OnPropertyChanged(nameof(AlwaysOnTop));
+            SaveSettings();
+        }
+
+        private void SaveSettings()
+        {
+            if (!_settingsService.Save(_settings))
+                _dialogs.Info("Settings", "Settings were applied but could not be saved to disk.");
         }
 
         public bool ShowAllOutput
@@ -233,7 +248,7 @@ namespace CaptionScribe.ViewModels
             Refresh();
             if (!HasContent)
                 return;
-            if (await SaveAsync() && !_controller.IsRunning)
+            if ((await _export.SaveAsync()).Complete && !_controller.IsRunning)
             {
                 _controller.ClearTranscript();
                 _participants.Reset();
@@ -283,7 +298,13 @@ namespace CaptionScribe.ViewModels
             _busyWork = SaveAsync();
         }
 
-        internal Task<bool> SaveAsync() => _export.SaveAsync();
+        internal async Task<bool> SaveAsync() => (await _export.SaveAsync()).Saved;
+
+        internal void SetLifecycleBusy(bool busy, string message = "")
+        {
+            SetBusy(busy, message);
+            if (!busy) Refresh();
+        }
 
         private void SetBusy(bool busy, string message = "")
         {
@@ -333,11 +354,13 @@ namespace CaptionScribe.ViewModels
         {
             if (_isBusy)
                 return;
-            if (!_dialogs.ShowSettings(_settings))
+            bool wasOnTop = AlwaysOnTop;
+            if (!_dialogs.ShowSettings(_settings, _controller.AutoSavePath))
                 return;
 
-            if (!_settingsService.Save(_settings))
-                _dialogs.Info("Settings", "Settings were applied but could not be saved to disk.");
+            if (wasOnTop != AlwaysOnTop)
+                OnPropertyChanged(nameof(AlwaysOnTop));
+            SaveSettings();
             _controller.ApplySettings();
             SyncParticipantCapture();
             OnPropertyChanged(nameof(ShowAllOutput));
@@ -398,7 +421,7 @@ namespace CaptionScribe.ViewModels
             OnPropertyChanged(nameof(IsAudioMeterLive));
 
             bool capturing = _controller.IsRunning;
-            bool hasContent = _controller.TranscriptLineCount > 0;
+            bool hasContent = HasContent;
             bool stateChanged = capturing != _lastCapturing || hasContent != _lastHasContent;
             _lastCapturing = capturing;
             _lastHasContent = hasContent;
@@ -422,8 +445,14 @@ namespace CaptionScribe.ViewModels
                     ? "No capture region — Settings ▸ Select Capture Region"
                     : "Idle";
             }
+            if (_settings.EnableCaptureAudio && _controller.AudioStopReason == AudioStopReason.SizeCap)
+                return "Capturing… Audio stopped: file size limit reached.";
+            if (_settings.EnableCaptureAudio && _controller.AudioStopReason == AudioStopReason.Budget)
+                return $"Capturing… Audio stopped: audio disk budget ({_settings.AudioDiskBudgetGb} GB) reached.";
             if (_controller.IsAudioCapturing)
-                return "Capturing captions and audio… Press Spacebar to Pause.";
+                return _controller.AudioBudgetNearLimit
+                    ? "Capturing captions and audio… Audio disk budget almost full."
+                    : "Capturing captions and audio… Press Spacebar to Pause.";
             if (_settings.EnableCaptureAudio && _controller.AudioFailed)
                 return "Capturing… Audio unavailable.";
             return "Capturing… Press Spacebar to Pause.";
@@ -450,6 +479,8 @@ namespace CaptionScribe.ViewModels
 
         private void OnMeterTick(object? sender, EventArgs e)
         {
+            if (!_isBusy && _lastHasContent != HasContent)
+                Refresh();
             bool live = _controller.IsRunning && _controller.IsAudioCapturing;
             float level = live ? _controller.AudioLevel : 0;
             if (Math.Abs(level - _audioLevel) > 0.02f)

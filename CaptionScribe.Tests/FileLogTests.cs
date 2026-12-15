@@ -63,6 +63,19 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
+        public void LongRunningInstance_RotatesAndCapsOversizedMessages()
+        {
+            const int maxBytes = 256;
+            var log = new FileLog(() => true, _dir, maxBytes);
+            for (int i = 0; i < 30; i++)
+                log.Info(new string('界', 180));
+            var files = Directory.GetFiles(_dir, "log-*.txt");
+            Assert.Equal(10, files.Length);
+            Assert.All(files, file => Assert.InRange(new FileInfo(file).Length, 1, maxBytes));
+            Assert.True(File.Exists(log.FilePath));
+        }
+
+        [Fact]
         public void NullLog_WritesNothing_AndNeverThrows()
         {
             ILog log = NullLog.Instance;

@@ -13,8 +13,16 @@ namespace CaptionScribe.Tests
         public event EventHandler? CaptureStateChanged;
 
         public bool IsRunning { get; set; }
+        public bool HasRecordedAudio => AudioWavPath != null || MicWavPath != null;
         public bool IsAudioCapturing { get; set; }
         public bool AudioFailed { get; set; }
+        private AudioStopReason _audioStopReason;
+        public AudioStopReason AudioStopReason
+        {
+            get => IsAudioCapturing ? AudioStopReason.None : _audioStopReason;
+            set => _audioStopReason = value;
+        }
+        public bool AudioBudgetNearLimit { get; set; }
         public float AudioLevel { get; set; }
         public int TranscriptLineCount { get; set; }
         public string AutoSavePath { get; set; } = @"C:\autosave\scribe.txt";
@@ -30,6 +38,7 @@ namespace CaptionScribe.Tests
         public string TranscriptText { get; set; } = "";
         public IReadOnlyList<TimedLine> TimedLines { get; set; } = Array.Empty<TimedLine>();
         public string CaptureDiagnostics { get; set; } = "diagnostics report";
+        public AudioDiskBudget? AudioBudget { get; set; }
         public string? AudioWavPath { get; set; }
         public string? MicWavPath { get; set; }
 
@@ -44,7 +53,7 @@ namespace CaptionScribe.Tests
         public IReadOnlyList<TimedLine> GetTimedTranscript() => TimedLines;
         public IReadOnlyList<TimedLine> GetTimedTail(int maxLines) => TimedLines;
         public TranscriptSnapshot GetExportSnapshot()
-            => new(TimedLines, TranscriptText, SessionStartedAt ?? DateTime.Now, AudioWavPath, MicWavPath);
+            => new(TimedLines, TranscriptText, SessionStartedAt ?? DateTime.Now, AudioWavPath, MicWavPath) { AudioBudget = AudioBudget };
         public void FlushAudioForExport() => FlushAudioForExportCalls++;
         public string GetCaptureDiagnostics() => CaptureDiagnostics;
 

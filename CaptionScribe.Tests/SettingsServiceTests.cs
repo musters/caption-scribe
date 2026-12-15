@@ -35,6 +35,35 @@ namespace CaptionScribe.Tests
             Assert.Equal(0.75, settings.SimilarityThreshold);
             Assert.False(settings.EnableDebugLogging);
             Assert.False(settings.EnableCaptureAudio);
+            Assert.Equal(AppSettings.DefaultAudioDiskBudgetGb, settings.AudioDiskBudgetGb);
+        }
+
+        [Fact]
+        public void AlwaysOnTop_DefaultsOnForExistingUsersAndPersistsOverrides()
+        {
+            WriteUserFile("{ \"ShowTimestamps\": true }");
+            Assert.True(New().Load().AlwaysOnTop);
+            WriteAppConfig("{ \"CaptionScribe\": { \"AlwaysOnTop\": false } }");
+            var settings = New().Load();
+            Assert.False(settings.AlwaysOnTop);
+            settings.AlwaysOnTop = true;
+            Assert.True(New().Save(settings));
+            Assert.True(New().Load().AlwaysOnTop);
+            settings.AlwaysOnTop = false;
+            Assert.True(New().Save(settings));
+            WriteAppConfig("{ \"CaptionScribe\": { \"AlwaysOnTop\": true } }");
+            Assert.False(New().Load().AlwaysOnTop);
+        }
+
+        [Fact]
+        public void Load_ClampsAudioDiskBudgetToSupportedRange()
+        {
+            WriteUserFile("{ \"AudioDiskBudgetGb\": 5000 }");
+
+            Assert.Equal(AppSettings.MaxAudioDiskBudgetGb, New().Load().AudioDiskBudgetGb);
+
+            WriteUserFile("{ \"AudioDiskBudgetGb\": 0 }");
+            Assert.Equal(AppSettings.MinAudioDiskBudgetGb, New().Load().AudioDiskBudgetGb);
         }
 
         [Fact]

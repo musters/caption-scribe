@@ -23,7 +23,7 @@ Everything stays on-device. No cloud speech services. No third-party runtime pac
 - Produce a **supplementary audio transcript** using in-box Windows speech APIs (`Windows.Media.SpeechRecognition` and/or SAPI), timestamped so it can be aligned with the OCR transcript.
 - Use **channel origin** (mic vs loopback) as a speaker-side signal: mic ≈ local user, loopback ≈ remote participants. This is not full speaker diarization.
 - Let the user **save audio** with the scribe (Stop/Save), default container **MP3** when Media Foundation can encode it; fall back to another in-box format (e.g. M4A/AAC or WAV) if MP3 is unavailable.
-- Keep capture, STT, and file writes **local**. Microphone permission is explicit and off by default.
+- Keep capture, STT, and file writes **local**. Microphone recording is off by default and follows the Windows desktop-app microphone privacy setting.
 - Same capture session lifecycle as today: start/pause/stop, New Scribe, Clear, autosave folder, no extra NuGet.
 
 ## Non-goals
@@ -40,7 +40,7 @@ Everything stays on-device. No cloud speech services. No third-party runtime pac
 
 - **Stack:** .NET 8, `net8.0-windows10.0.19041.0` (Windows 10 2004+ / Windows 11), WinRT + WASAPI COM. No app `PackageReference` except what Windows already projects.
 - **Process loopback** (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`) requires Windows 10 2004 or later — already the app’s floor.
-- **Microphone:** app manifest microphone capability + runtime consent. If denied, mic path is off; loopback may still run.
+- **Microphone:** use the Windows desktop-app microphone privacy setting. This unpackaged desktop app does not show an in-app consent prompt; if microphone access is disabled, the mic path is off while loopback may still run.
 - **Loopback** does not need microphone permission; it records what the machine is rendering (or one process). Disclose this in Help/Settings.
 - **STT quality:** in-box recognizers are weaker than caption OCR for overlapping meeting speech. Treat audio text as secondary and optionally low-confidence.
 - **MP3:** encode via Windows Media Foundation if the MP3 sink is present; do not ship LAME or other encoders.
@@ -65,7 +65,7 @@ Do not use `SetWindowsHookEx`. Audio is WASAPI / MMDevice / AudioGraph only.
 ### Session
 
 - Audio follows **Play / Pause / Stop** and tray equivalents.
-- Pause: keep the **same file**. Stop writing PCM; on Play append **750 ms** of silence (named constant), not wall-clock pause. Optional later: a pause log for STT/OCR time mapping.
+- Pause keeps the same recording across WAV parts. Stop writing PCM; on Play append **750 ms** of silence (named constant), not wall-clock pause. Optional later: a pause log for STT/OCR time mapping.
 - Stop/Save: follow [Save flow](#save-flow); finalize audio with the transcript.
 - New Scribe / Clear: start a new audio file; do not mix sessions.
 - Late PCM (and later STT) after Clear/New Scribe must not attach to the new scribe (same epoch idea as OCR).
@@ -90,7 +90,7 @@ This fits the current shell: a **Settings menu** master toggle (same pattern as 
 - This is the **master switch**. When checked, Play starts audio with caption capture (mic and/or loopback per finer Settings, v1 can mean “meeting audio + mic if permitted”).
 - Finer options (mic vs loopback, process vs device, STT) live in the Settings dialog, not a pile of extra menu items.
 - Turning the toggle off mid-capture stops audio for the rest of the session; captions continue. Turning it on mid-capture starts audio from that point (no backfill).
-- First mic use: Windows consent. If denied, leave loopback on if that source is enabled; do not fail caption capture.
+- Microphone access is governed by Windows Settings ▸ Privacy & security ▸ Microphone ▸ Let desktop apps access your microphone. If disabled, leave loopback on if that source is enabled; do not fail caption capture.
 
 ### Status bar
 
@@ -116,8 +116,15 @@ When the user is asked for the **meeting title** (existing save prompt), if ther
 
 ## Audio file output
 
+- Allow audio-only Save and Stop when no captions were recognized. Keep the scribe available for retry after failed or partial audio export. Stage numbered WAV outputs and roll back prior replacements if publication fails.
+- Settings cleanup protects the current transcript and all its audio parts. Turning off master capture freezes the recording clock. Turning off only the microphone keeps playback running and a later mic restart aligns with playback.
+
+- Store 48 kHz PCM16 stereo playback and mono microphone on a shared timeline. Roll each stream at 1 GiB of PCM. Save processes numbered parts in order using bounded buffers. If neither encoder succeeds, keep numbered WAV parts and notify the user.
+- Settings defaults to 10 GB (1–1000 decimal GB) across retained autosave WAVs and temporary export WAVs. Reconcile at startup of capture, every 60 seconds during capture and around export. Warn at 90%. Stop both streams at the limit and keep captions running. Recheck on Play. Keep the separate 1 GiB startup prompt.
+- Reserve space for fixed-length snapshots and any mixed WAV before writing. If the reservation fails, export a closed single stream directly or warn and preserve the transcript. Remove temporary exports after Save and recover stale temporary space at startup after one day.
+
 - **Record PCM** into the transcript autosave folder (`%APPDATA%\CaptionScribe\autosave` or the user’s autosave path), same stem as `scribe-yyyyMMdd-HHmmss.txt` (e.g. `scribe-….wav`, `scribe-…-mic.wav` if split).
-- Keep the file open; append PCM; **flush to disk about every 3 s** and **rewrite WAV header sizes** so a crash leaves a playable partial file. On next launch, repair a leftover `.wav` whose header does not match file length. Standard RIFF WAVE, PCM 16-bit.
+- Keep the file open; append PCM; **rewrite WAV header sizes and flush buffered writes about every 3 s** so a process crash leaves a playable partial file. Sync to disk on pause/close. On next launch, repair a leftover `.wav` whose header does not match file length. Standard RIFF WAVE, PCM 16-bit.
 - Do not use `%TEMP%`.
 - **Retention:** delete autosave `scribe-*.wav` (and mic siblings) older than **7 days** at startup, even if 30-day text cleanup is off. Do not delete user-exported MP3/WAV next to a saved transcript. Startup cache prompt counts WAV as well as txt.
 - Stop/Save encodes that PCM → **MP3** via Windows Media Foundation when the MP3 sink exists; else M4A/AAC; else copy/keep WAV. No LAME or extra NuGet.
@@ -145,7 +152,7 @@ Order is how we should build it. Each step is a backlog **NEW** item. No extra N
 2. **NEW-0002** — Device loopback + session. Settings ▸ Capture Audio (off). Play/Pause/Stop, brief pause gap, Clear/New Scribe epoch, fail-soft (captions continue).
 3. **NEW-0003** — Status line + level meter while audio is actually capturing.
 4. **NEW-0004** — Stop/Save: encode PCM → MP3 (MF) with fallback; save-alongside + folder-grouping checkbox.
-5. **NEW-0005** — Microphone as a second stream (consent, off by default; denial does not stop loopback or OCR).
+5. **NEW-0005** — Microphone as a second stream (desktop microphone privacy settings, off by default, denial leaves loopback and OCR running).
 6. **NEW-0006** — Prefer Teams **process** loopback; fall back to device loopback.
 
 **Later (not NEW yet):** Windows speech-to-text, comparison UI, pause-time map for alignment, AEC polish.

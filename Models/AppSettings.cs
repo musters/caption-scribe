@@ -12,6 +12,9 @@ namespace CaptionScribe.Models
         public const int MaxFocusSettleMs = 5000;
         public const int MinAutoSavePromptThreshold = 1;
         public const int MaxAutoSavePromptThreshold = 1_000_000;
+        public const int MinAudioDiskBudgetGb = 1;
+        public const int MaxAudioDiskBudgetGb = 1000;
+        public const int DefaultAudioDiskBudgetGb = 10;
         public const double MinSimilarityThreshold = 0.0;
         public const double MaxSimilarityThreshold = 1.0;
 
@@ -28,6 +31,9 @@ namespace CaptionScribe.Models
 
         /// <summary>0..1 fuzzy-match threshold used when de-duplicating scrolling caption lines.</summary>
         public double SimilarityThreshold { get; set; } = 0.75;
+
+        /// <summary>Keep the main window above ordinary windows.</summary>
+        public bool AlwaysOnTop { get; set; } = true;
 
         /// <summary>When false, the display keeps only the last ~200 lines (full text is still saved).</summary>
         public bool ShowAllOutput { get; set; } = false;
@@ -76,5 +82,8 @@ namespace CaptionScribe.Models
 
         /// <summary>Experimental: also record the microphone as a separate stream (requires Capture Audio).</summary>
         public bool EnableMicrophoneCapture { get; set; }
+
+        /// <summary>Upper bound on audio autosaves and export intermediates, in decimal GB.</summary>
+        public int AudioDiskBudgetGb { get; set; } = DefaultAudioDiskBudgetGb;
     }
 }

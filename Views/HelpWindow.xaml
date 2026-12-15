@@ -17,7 +17,7 @@
                     <ListItem><Paragraph>In Teams, turn on <Bold>live captions</Bold>.</Paragraph></ListItem>
                     <ListItem><Paragraph>Pick a region: the <Bold>Select</Bold> toolbar button, <Bold>Settings ▸ Select Capture Region</Bold>, or click the region readout at the top — then drag a box over the caption area (any monitor works).</Paragraph></ListItem>
                     <ListItem><Paragraph>Start capturing: the <Bold>Play</Bold> button, <Bold>Space</Bold>, the centre prompt, <Bold>File ▸ Active</Bold>, or tray <Bold>Play</Bold>. The transcript fills in live.</Paragraph></ListItem>
-                    <ListItem><Paragraph><Bold>Pause</Bold> stops capture without saving. <Bold>Stop</Bold> (toolbar or tray) stops, then saves. <Bold>Save</Bold> writes a .txt or .md file with an optional cleanup pass and meeting title.</Paragraph></ListItem>
+                    <ListItem><Paragraph><Bold>Pause</Bold> stops capture without saving. <Bold>Stop</Bold> (toolbar or tray) stops, then saves. <Bold>Save</Bold> writes a .txt or .md transcript with optional cleanup, or an audio file alone if there are no captions.</Paragraph></ListItem>
                 </List>
 
                 <Paragraph FontSize="15" FontWeight="SemiBold" Foreground="#2B5797" Margin="0,10,0,2">Toolbar (top-right)</Paragraph>
@@ -25,13 +25,13 @@
                     <ListItem><Paragraph><Bold>Highlight</Bold> (corner frame) — briefly outline the capture region on screen.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Select</Bold> (frame with S) — drag a new capture region.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>New</Bold> (plus) — clear and begin a fresh transcript.</Paragraph></ListItem>
-                    <ListItem><Paragraph><Bold>Save</Bold> (disk) — save the transcript to a file.</Paragraph></ListItem>
+                    <ListItem><Paragraph><Bold>Save</Bold> (disk) — save the current transcript or recording.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Clear</Bold> (trash) — empty the current transcript.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Copy</Bold> (pages) — copy the transcript to the clipboard.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Play / Pause</Bold> (triangle / bars) — start or pause capturing.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Stop</Bold> (square) — stop capturing, then save.</Paragraph></ListItem>
                 </List>
-                <Paragraph Foreground="#666666" Margin="0,0,0,4">Save, Clear and Copy stay greyed until there's something to act on. New Scribe is unavailable while capturing. Pause and Stop are available only while capturing. Saving a long transcript runs in the background; the window shows a progress bar and stays disabled until it finishes.</Paragraph>
+                <Paragraph Foreground="#666666" Margin="0,0,0,4">Save and Clear require text or recorded audio. Copy requires text. New Scribe is unavailable while capturing. Pause and Stop are available only while capturing. Saving a long transcript runs in the background; the window shows a progress bar and stays disabled until it finishes.</Paragraph>
 
                 <Paragraph FontSize="15" FontWeight="SemiBold" Foreground="#2B5797" Margin="0,10,0,2">Keyboard and mouse</Paragraph>
                 <List MarkerStyle="Disc" Padding="22,0,0,0" Margin="0,0,0,4">
@@ -53,16 +53,19 @@
 
                 <Paragraph FontSize="15" FontWeight="SemiBold" Foreground="#2B5797" Margin="0,10,0,2">Settings that matter</Paragraph>
                 <List MarkerStyle="Disc" Padding="22,0,0,0" Margin="0,0,0,4">
+                    <ListItem><Paragraph><Bold>Always on Top</Bold> keeps the main window above other windows by default. Change it here and click Save, or right-click the tray icon and select <Bold>Always on Top</Bold> to change it immediately. Caption Scribe remembers your choice.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Run Caption Scribe on startup</Bold> — launch in the tray when you sign in to Windows. A later double-click opens the existing window.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Capture interval</Bold> and <Bold>Upscale factor</Bold> — trade speed for accuracy on small text.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Enhance image for OCR</Bold> — grayscale and contrast before recognition; best left on.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Show timestamps</Bold> / <Bold>per-turn</Bold> — prefix lines with the time; per-turn stamps only at each speaker change.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Show all output when idle</Bold> — while capturing, the window always shows the last 200 lines; when paused or idle, this shows up to 10,000. The full transcript is still saved.</Paragraph></ListItem>
-                    <ListItem><Paragraph><Bold>Autosave</Bold> and <Bold>Default save folder</Bold> — where in-progress and final transcripts are written. The startup cache prompt appears above the configured file count or 1 GiB and shows the combined autosave size.</Paragraph></ListItem>
+                    <ListItem><Paragraph><Bold>Autosave</Bold> and <Bold>Default save folder</Bold> — where in-progress and final transcripts are written. The startup cache prompt appears above the configured file count or 1 GiB and shows the combined autosave size. Clearing the autosave folder in Settings protects the current transcript and its playback and microphone parts.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Only capture while Teams is in front</Bold> — pauses OCR when Teams isn't over the region, so trailing text isn't recorded after a meeting ends.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Bring Teams to front while capturing</Bold> — experimental; briefly focuses Teams for each grab.</Paragraph></ListItem>
                     <ListItem><Paragraph><Bold>Capture a participants image on save</Bold> — experimental; builds a PNG of names and avatars from the region.</Paragraph></ListItem>
-                    <ListItem><Paragraph><Bold>Capture meeting audio</Bold> — experimental; off by default. While capturing, records meeting playback: Teams’ process when Caption Scribe can see it, otherwise this PC’s default playback device (which can include other apps). Optional <Bold>Record microphone</Bold> (off by default) writes a separate mic WAV; Windows may ask for microphone permission. Mic denial does not stop loopback or captions. The two streams stay separate until Stop/Save, which mixes them into one listening file. Status says <Bold>Capturing captions and audio</Bold> when it is writing, or <Bold>Audio unavailable</Bold> if meeting audio failed or stayed silent. The small meter pulses only while audio is recording. Stop/Save writes MP3 when Windows can encode it, otherwise M4A or WAV. A checkbox can put every file in a folder named after the meeting. Nothing is uploaded. Caption Scribe is not a Teams bot.</Paragraph></ListItem>
+                    <ListItem><Paragraph><Bold>Capture meeting audio</Bold> — experimental; off by default. While capturing, records meeting playback: Teams’ process when Caption Scribe can see it, otherwise this PC’s default playback device (which can include other apps). Optional <Bold>Record microphone</Bold> (off by default) writes a separate mic WAV. Microphone access follows Windows Settings ▸ Privacy &amp; security ▸ Microphone ▸ Let desktop apps access your microphone; there is no in-app consent prompt. If access is disabled, loopback and captions continue. Pause inserts a 750 ms gap on resume. Turning off Capture Audio stops the recording clock until you turn it back on. The meter shows recording activity. <Bold>Audio unavailable</Bold> can mean the device failed or playback was silent for the first three minutes. If Teams capture fails, the default playback device may include other apps.</Paragraph></ListItem>
+                    <ListItem><Paragraph><Bold>Audio disk budget (GB)</Bold> — the default is 10 GB (1–1000 GB). Retained playback, microphone and temporary export WAVs share the limit. At 90% the status reads <Bold>Audio disk budget almost full</Bold>. At the limit, <Bold>Audio stopped</Bold> explains why. Captions continue. Free space in the autosave folder or raise the budget, then pause and press Play. The limit never triggers deletion. Startup removes autosave WAVs older than seven days and temporary exports older than one day. The 1 GiB startup prompt is separate.</Paragraph></ListItem>
+                    <ListItem><Paragraph><Bold>Save audio</Bold> — Stop/Save mixes both streams into an MP3 beside the transcript, with M4A and then WAV as fallbacks. Each stream rolls over at 1 GiB. If Windows cannot encode one file, keep the numbered WAV parts together. A checkbox groups the files in a meeting folder. With little space left, Save can export a closed single stream directly. If a snapshot or mix cannot fit, Save warns you and keeps the transcript and original autosaves. If no captions were recognized, Save and Stop can export audio alone. If an audio export fails or omits a track, Stop keeps the scribe available. Use <Bold>Save Scribe</Bold> to retry after resolving the warning. Nothing is uploaded. Caption Scribe is not a Teams bot.</Paragraph></ListItem>
                 </List>
 
                 <Paragraph FontSize="15" FontWeight="SemiBold" Foreground="#2B5797" Margin="0,10,0,2">Tips for better accuracy</Paragraph>
@@ -74,7 +77,7 @@
                 </List>
 
                 <Paragraph FontSize="15" FontWeight="SemiBold" Foreground="#2B5797" Margin="0,10,0,2">Files and privacy</Paragraph>
-                <Paragraph Margin="0,0,0,4">Work is autosaved to a rolling file at your chosen interval, so a crash won't lose much. Saved transcripts are named <Bold>yyyy-MM-dd-Meeting-HH-mm-Title.txt</Bold> (the time is when capture started). Capture, OCR (Windows OCR) and storage all happen on this PC — nothing is sent to the cloud.</Paragraph>
+                <Paragraph Margin="0,0,0,4">Work is autosaved to a rolling file at your chosen interval, so a crash won't lose much. Saved transcripts are named <Bold>yyyy-MM-dd-Meeting-HH-mm-Title.txt</Bold> (the time is when capture started). Normal Exit waits for the final autosave. Windows logoff allows up to one second for shutdown cleanup. Logs rotate at 10 MiB per file and retain up to ten files. Capture, OCR (Windows OCR) and storage all happen on this PC — nothing is sent to the cloud.</Paragraph>
             </FlowDocument>
         </FlowDocumentScrollViewer>
     </DockPanel>

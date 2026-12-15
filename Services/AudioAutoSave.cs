@@ -8,7 +8,12 @@ namespace CaptionScribe.Services
     internal static class AudioAutoSave
     {
         public static readonly TimeSpan Retention = TimeSpan.FromDays(7);
+        public static readonly TimeSpan ExportTempRetention = TimeSpan.FromDays(1);
+        public const long SegmentBytes = 1L << 30;
+        public const long CachePromptByteThreshold = 1L << 30;
+        public const long BytesPerGb = 1_000_000_000L;
         private const string WavPattern = "scribe-*.wav";
+        internal const string ExportTempPattern = "export-*.tmp.wav";
 
         public static string DirectoryFor(string? configuredDir) => TranscriptAutoSaver.DirectoryFor(configuredDir);
 
@@ -42,7 +47,24 @@ namespace CaptionScribe.Services
             return total;
         }
 
-        public static int ClearDirectory(string? configuredDir)
+        /// <summary>Bytes of autosaved WAV segments and temporary audio exports in the folder.</summary>
+        public static long AudioUsageBytes(string? configuredDir, string? reservedPrefix = null)
+        {
+            var dir = DirectoryFor(configuredDir);
+            if (!Directory.Exists(dir))
+                return 0;
+            long total = TotalBytes(configuredDir);
+            foreach (var file in Directory.GetFiles(dir, ExportTempPattern))
+            {
+                if (reservedPrefix != null && Path.GetFileName(file).StartsWith(reservedPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try { total += new FileInfo(file).Length; }
+                catch { /* skip an unreadable file */ }
+            }
+            return total;
+        }
+
+        public static int ClearDirectory(string? configuredDir, string? currentTranscript = null)
         {
             var dir = DirectoryFor(configuredDir);
             if (!Directory.Exists(dir))
@@ -50,6 +72,16 @@ namespace CaptionScribe.Services
             int deleted = 0;
             foreach (var file in Directory.GetFiles(dir, WavPattern))
             {
+                if (currentTranscript != null)
+                {
+                    string stem = Path.GetFileNameWithoutExtension(currentTranscript);
+                    string name = Path.GetFileNameWithoutExtension(file);
+                    if (name.Equals(stem, StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals(stem + "-mic", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith(stem + "-part", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith(stem + "-mic-part", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
                 try { File.Delete(file); deleted++; }
                 catch { /* skip a locked file */ }
             }
@@ -74,6 +106,28 @@ namespace CaptionScribe.Services
                     }
                 }
                 catch { /* skip a locked file */ }
+            }
+            return deleted;
+        }
+
+        public static int DeleteStaleExportTemps(string? configuredDir)
+        {
+            var dir = DirectoryFor(configuredDir);
+            if (!Directory.Exists(dir))
+                return 0;
+            var cutoff = DateTime.UtcNow - ExportTempRetention;
+            int deleted = 0;
+            foreach (var file in Directory.GetFiles(dir, ExportTempPattern))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                    {
+                        File.Delete(file);
+                        deleted++;
+                    }
+                }
+                catch { /* skip an active or locked export */ }
             }
             return deleted;
         }
@@ -121,14 +175,17 @@ namespace CaptionScribe.Services
             if (!ReadFour(reader, "data"))
                 return false;
             uint oldData = reader.ReadUInt32();
-            ulong raw = fs.Length > PcmWavWriter.HeaderSize ? (ulong)(fs.Length - PcmWavWriter.HeaderSize) : 0;
-            uint dataBytes = raw > PcmWavWriter.MaxDataBytes ? PcmWavWriter.MaxDataBytes : (uint)raw;
-            if (oldData == dataBytes)
-                return false;
             if (channels is not (1 or 2) || sampleRate <= 0)
                 return false;
 
             int blockAlign = channels * (PcmWavWriter.BitsPerSample / 8);
+            ulong raw = fs.Length > PcmWavWriter.HeaderSize ? (ulong)(fs.Length - PcmWavWriter.HeaderSize) : 0;
+            if (raw > PcmWavWriter.MaxDataBytes)
+                raw = PcmWavWriter.MaxDataBytes;
+            raw -= raw % (uint)blockAlign;
+            uint dataBytes = (uint)raw;
+            if (oldData == dataBytes)
+                return false;
             int byteRate = sampleRate * blockAlign;
             uint riffSize = dataBytes + PcmWavWriter.HeaderSize - 8;
             fs.Position = 0;

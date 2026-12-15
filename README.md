@@ -24,9 +24,27 @@ render on screen.
   from the captured region. Off by default; enable it under **Settings**.
 - **Meeting audio (experimental)** — optionally records meeting playback (Teams process loopback when the
   Teams window is found, otherwise the default playback device) into a crash-safe WAV in the autosave folder.
-  Optional microphone recording is a separate stream (Windows may prompt for permission); denial does not stop
-  captions or loopback. Off by default. Status and a small meter show when audio is actually recording.
-  Stop/Save mixes to one MP3 (or M4A/WAV) next to the transcript and can group files in a meeting folder.
+  Optional microphone recording is a separate stream. Microphone access follows Windows **Settings ▸ Privacy &
+  security ▸ Microphone ▸ Let desktop apps access your microphone**; there is no in-app consent prompt. If access
+  is disabled, captions and loopback continue. Off by default. Status and a small meter show when audio is recording.
+  Pause inserts a 750 ms gap on resume. If Teams capture fails, the default playback device may include other apps.
+  **Audio unavailable** can indicate a failed device or three minutes without any initial sound.
+  Stop/Save mixes playback and mic into an MP3 beside the transcript, with M4A and then WAV as fallbacks.
+  Long recordings roll over at 1 GiB per stream. If Windows cannot encode one file, keep all numbered WAV parts
+  together. You can group the transcript and audio in a meeting folder.
+  If no caption text was recognized, Save and Stop can export audio alone. If audio export fails or omits
+  a track, Stop keeps the scribe available. Use **Save Scribe** to retry after resolving the warning.
+  Turning off Capture Audio stops the recording clock until you turn it back on.
+- **Audio disk budget (GB)** — Settings defaults to 10 GB (1–1000 GB). Retained autosave WAVs, microphone
+  recordings and temporary export WAVs share the budget. The status bar says **Audio disk budget almost full**
+  at 90%. At the limit, **Audio stopped** shows the reason and captions continue. Free space in the autosave
+  folder or raise the budget, then pause and press Play. Reaching the budget never deletes recordings.
+  Startup removes autosave WAVs older than seven days and temporary exports older than one day.
+  The 1 GiB startup prompt is separate. When space is tight, Save can export a closed single stream directly.
+  If a snapshot or mix cannot fit, Save warns you and keeps the transcript and original autosaves.
+  **Settings ▸ Clear autosave folder** protects the current transcript and its playback and microphone parts.
+- **Exit and logs** — normal Exit waits for the final autosave. Windows logoff allows up to one second for
+  shutdown cleanup. Logs rotate at 10 MiB per file and retain up to ten files.
 - **No cloud dependencies** — capture, OCR, and storage all happen on this PC.
 
 ## Requirements
@@ -54,8 +72,8 @@ Or open `CaptionScribe.sln` in Visual Studio 2022 and press **F5**.
 2. In Caption Scribe, pick a capture region — the **Select** toolbar button, **Settings ▸ Select Capture
    Region**, or click the region readout at the top — then drag a box over the caption area (any monitor).
 3. Start capturing: the **Play** button, **Space**, the centre prompt, **File ▸ Active**, or tray **Play**.
-   The transcript fills in live. **Pause** stops capture without saving; **Stop** saves and clears.
-4. Use **Save** (or **Stop**) to write a file; you'll be offered a cleanup pass and asked for a meeting title.
+   The transcript fills in live. **Pause** stops capture without saving; **Stop** clears the scribe once saving succeeds.
+4. Use **Save** or **Stop** to choose a meeting title and destination. A transcript also offers a cleanup pass.
 
 **Tips for accuracy:** increase the caption font size in the source app, draw the region snugly around just
 the caption lines, and raise the **Upscale factor** (Settings) if lines are being missed. Very large regions
@@ -65,6 +83,10 @@ While capturing, the window shows the last 200 lines. **Show All Output** (when 
 10,000 lines; the full transcript is always saved.
 
 ## Settings
+
+**Always on Top** keeps the main window above other windows and defaults to on. Change it in
+Settings and click Save, or right-click the tray icon and select **Always on Top** to toggle it
+immediately. Both controls save the `AlwaysOnTop` preference in your user settings.
 
 Defaults live in [`appsettings.json`](appsettings.json); your changes are saved per-user under
 `%APPDATA%\CaptionScribe\settings.json`. Notable settings include run on startup (tray at Windows sign-in),
@@ -78,7 +100,9 @@ dotnet test
 ```
 
 The suite has unit tests covering transcript aggregation/formatting/cleanup, settings, view-models, OCR
-pixel conversion, frame-buffer pooling, startup registration, and participant collection.
+pixel conversion, frame-buffer pooling, startup registration, participant collection and audio capture/export.
+Set `$env:CAPTIONSCRIBE_TEST_LARGE_WAV='1'` before `dotnet test` to include the optional 4 GB WAV test.
+It needs at least 4 GB free in the temporary folder.
 
 ## Project layout
 

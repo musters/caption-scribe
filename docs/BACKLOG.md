@@ -30,7 +30,7 @@ Spec: [`docs/ideas/Audio-Transcript-Requirements.md`](ideas/Audio-Transcript-Req
 
 **Fix:**
 - Resolve directory exactly as `TranscriptAutoSaver.DirectoryFor` (create it; never `%TEMP%`).
-- Open/create WAV, append frames, **flush to disk every few seconds** (named constant, ~3 s) and rewrite `RIFF`/`data` chunk sizes from the current file length.
+- Open/create WAV, append frames, **flush buffered writes about every 3 seconds** and sync to disk on pause or close and rewrite `RIFF`/`data` chunk sizes from the current file length.
 - Close must write a final header. Dispose must flush+close without blocking the UI for more than a brief lock (IO on a worker, same spirit as autosave Stop).
 - Startup: scan autosave `scribe-*.wav`; if header size ≠ file length, rewrite header (repair). Skip files that are not PCM WAV.
 - Retention: always delete autosave `scribe-*.wav` (and `scribe-*-mic.wav`) with `LastWriteTimeUtc` older than **7 days**, even when 30-day text cleanup is off. Do **not** delete audio the user saved next to a transcript (only the autosave folder, `scribe-` prefix).
@@ -98,7 +98,7 @@ Spec: [`docs/ideas/Audio-Transcript-Requirements.md`](ideas/Audio-Transcript-Req
 - Snapshot autosave audio path(s) at **save-gate** with the transcript (before dialogs). Stop+Save still must not clear if capture restarted.
 - “Nothing useful” (missing file, only header, encode failed): skip audio; no folder checkbox unless participants PNG (or other sidecar) exists.
 - Encode off the UI thread: MF MP3 sink if present → `.mp3`; else M4A/AAC; else copy WAV. No LAME, no NuGet.
-- One **mixed** playback file. Only loopback → encode that WAV. Loopback + mic (NEW-0005) → mix then encode (mic into both stereo channels, clip-safe). Do not ship two user-facing audio files in v1.
+- One **mixed** playback track. Only loopback → encode that WAV. Loopback + mic (NEW-0005) → mix then encode (mic into both stereo channels, clip-safe). If single-file encoders fail, save numbered WAV parts in playback order and warn the user.
 - Title prompt: if more than one output, checkbox **Save all files in a folder named after this meeting**, default **checked**. Folder name = existing suggested stem (`yyyy-MM-dd-Meeting-HH-mm-Title`) under the picked location; files inside use short names with that stem. Unchecked: same directory, same stem, different extensions.
 - Parent folder is still default-save / picker; checkbox only groups.
 - Autosave WAV stays in the autosave folder (like `.txt`) until 7-day cleanup; save copies/encodes out, it does not move the crash file away mid-meeting unless Stop+Save clears the scribe (then the next scribe gets a new stem).
@@ -111,14 +111,14 @@ Spec: [`docs/ideas/Audio-Transcript-Requirements.md`](ideas/Audio-Transcript-Req
 **Status:** DONE  
 **Priority:** MED
 
-**Where:** audio capture service; Settings dialog; `app.manifest` microphone capability
+**Where:** audio capture service; Settings dialog and Windows desktop microphone privacy settings
 
 **What:** Loopback is everyone **in the speakers**. The mic is **you**. Kept as a separate temp WAV so we can mix at save and, later, label speaker-side.
 
-**Vision:** Still one master switch (Capture Audio). A Settings checkbox **Record microphone**, off by default. First enable → Windows consent. Deny → meeting loopback and OCR continue; no nag beyond a once-per-session log/status. Temp file `scribe-…-mic.wav` in autosave, same flush/header/7-day rules as NEW-0001.
+**Vision:** Still one master switch (Capture Audio). A Settings checkbox **Record microphone**, off by default. Windows controls desktop microphone access. If access is denied, meeting loopback and OCR continue. Temp file `scribe-…-mic.wav` in autosave, same flush/header/7-day rules as NEW-0001.
 
 **Fix:**
-- Manifest mic capability + runtime consent. Loopback does not require it.
+- Use the Windows desktop microphone privacy setting. Loopback works independently.
 - Do not mix into the loopback WAV while recording.
 - Same Play/Pause/Stop/epoch/pause-gap as loopback (750 ms silence on the mic file too).
 - Denial or missing mic is fail-soft.
@@ -422,7 +422,7 @@ Performance and scalability first, then correctness / quality. Hour-long meeting
 **Status:** DONE  
 **Priority:** HIGH
 
-**Where:** `Services/AudioExport.cs` `TryReadPcm16` / `MixPcm16` / `TryMixWav`
+**Where:** `Services/AudioExport.cs` `Pcm16Sequence` / `MixPcm16` / `TryMixWavSegments`
 
 **What:** Stop/Save used to read the full loopback WAV and mic WAV into `byte[]`, then allocate a third mix buffer. ~1 hour of 48 kHz stereo 16-bit is ~690 MB; loop + mic + mix ≈ 2 GB. A 3-hour call could OOM. `MixPcm16` also used to call `BitConverter.GetBytes` per sample.
 
@@ -437,7 +437,7 @@ Performance and scalability first, then correctness / quality. Hour-long meeting
 
 **What:** RIFF `data`/`RIFF` sizes are `uint`. `_dataBytes` is `long` then truncated. Repair uses `(uint)(fileLength - 44)`, which also wraps. Stereo 48 kHz 16-bit overflows around ~6.5 hours. Hour-long meetings fit; all-day recordings become unplayable despite data on disk.
 
-**Fix:** Cap recording with a clear status before 4 GB, or write RF64/WAVE64. Repair must not wrap. Two streams (loopback + mic) each have their own cap.
+**Fix:** Roll each stream at 1 GiB of PCM into `-part2.wav`, `-part3.wav`, etc. Keep the 4 GB RIFF guard, align repairs to whole frames and export all parts in sequence.
 
 ### AUDIT-0025 — WASAPI Read drops the tail of large packets
 
@@ -479,20 +479,20 @@ Performance and scalability first, then correctness / quality. Hour-long meeting
 
 **Where:** `Services/LoopbackAudioSession.cs` `_silentAfterMs` (15 s), `Services/CaptureController.cs` `ApparentlySilent` → `AudioFailed` / `IsAudioCapturing`
 
-**What:** Peak below ~0.02 used to set `ApparentlySilent` after 15 s. Status became `Audio unavailable` and the meter went idle while PCM was still written. Mute, a pause in speech, or Q&A could trip this. Exclusive-mode (never any audio) is the real target.
+**What:** The earlier 15 s timeout and -34 dBFS threshold could label quiet but working capture as unavailable while PCM was still written. Mute, a pause in speech, or Q&A could trip this. Exclusive-mode (never any audio) is the real target.
 
-**Fix:** Only flag silence if peak never left 0 after start, with a three-minute window. Do not equate “quiet meeting” with capture failure. Mic session must not drive this (already true).
+**Fix:** Only flag silence if the per-stem peak never exceeded 2/32768, with a three-minute window that does not re-arm on Pause/Play. Do not equate “quiet meeting” with capture failure. Mic session must not drive this.
 
 ### AUDIT-0029 — Process loopback activation likely never sticks
 
 **Status:** DONE  
 **Priority:** HIGH
 
-**Where:** `Services/WasapiLoopbackCapture.cs` `OpenProcessLoopback`
+**Where:** `Services/WasapiLoopbackCapture.cs` `OpenProcessLoopback`, `FinishClient`, `WasapiLoopbackFactory.Start`
 
-**What:** `ActivateAudioInterfaceAsync(..., out _)` drops the async operation before the callback. `handler.Client is IAudioClient` often fails because the RCW does not match the nested private COM interface (need QI by `IAudioClient` IID). Either failure falls back to device loopback, so NEW-0006 may never record Teams-only audio.
+**What:** Process-loopback activation previously risked dropping the async operation and relying on an RCW cast; additionally, process-loopback clients do not support `GetMixFormat` and require a caller-supplied format/event handle. Failure falls back to device loopback.
 
-**Fix:** Keep `IActivateAudioInterfaceAsyncOperation` until `ActivateCompleted`. QI the result by the `IAudioClient` GUID (`Marshal.QueryInterface` / typed wrapper). Log when process activation fails vs when PID is 0.
+**Fix:** Keep the async operation through callback completion, QI by the `IAudioClient` IID, initialize with a fixed PCM format and required loopback/event/autoconvert flags, and log process success, activation fallback, or PID-zero device fallback. Real process-only audio still needs a Windows/Teams manual check.
 
 ### AUDIT-0030 — OpenMicrophone fallback can leak the first COM client
 
@@ -529,11 +529,220 @@ Performance and scalability first, then correctness / quality. Hour-long meeting
 
 ### AUDIT-0033 — Active audio autosave can exceed the disk budget
 
-**Status:** OPEN
+**Status:** DONE
 **Priority:** HIGH
 
 **Where:** `Services/LoopbackAudioSession.cs`, `Services/PcmWavWriter.cs`, startup cache budget in `App.xaml.cs`
 
-**What:** The 1 GiB autosave threshold is checked only at startup. A long meeting can cross the budget while Caption Scribe remains open and continue consuming disk space; the next prompt will not appear until restart.
+**What:** The 1 GiB autosave threshold was checked only at startup. A long meeting could cross the budget while Caption Scribe remained open and continue consuming disk space.
 
-**Fix:** Enforce the named autosave audio budget during recording using tracked byte counts, not a directory scan per packet. At the limit, stop audio writes cleanly and finalize playable WAV headers, surface/log the reason once, and keep captions running. Include existing matching autosave txt/WAV bytes when deciding whether audio can start; do not delete files automatically.
+**Fix:** Share 10 GB by default (1–1000 GB) across retained `scribe-*.wav` and `export-*.tmp.wav` in the autosave folder. Recheck every 60 seconds off the capture thread. Warn at 90% and stop audio at the limit while captions continue. Reserve snapshot and mix space before Save. When space is insufficient, export a closed single stream directly or warn and keep the transcript. Recheck on Play. Budget enforcement never deletes files.
+
+### AUDIT-0034 — Clear while capturing stops audio
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `Services/CaptureController.cs` `ClearTranscript`
+
+**What:** Clear closed the active WAV without starting a new writer for the rolled transcript stem.
+
+**Fix:** Close both audio sessions, reset the shared timeline and rescan the folder budget, then enqueue starts for the new text autosave stem when capture is still active. Ensure same-second rolls create a unique stem.
+
+### AUDIT-0035 — Capture format changes corrupt resumed WAVs
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `Services/LoopbackAudioSession.cs`, `Services/PcmFormatAdapter.cs`
+
+**What:** Resume could append a device's changed sample rate or channel layout into a writer created for the previous format.
+
+**Fix:** Keep the WAV format fixed at 48 kHz PCM16 (stereo playback, mono microphone) and adapt every packet, carrying resampler phase across reads.
+
+### AUDIT-0036 — Surround playback devices fail audio capture
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `Services/PcmFormatAdapter.cs`
+
+**What:** The WAV writer accepts only mono/stereo, while common playback devices expose 5.1/7.1 mix formats.
+
+**Fix:** Downmix up to eight input channels to the canonical mono/stereo WAV layout; support float32, PCM16, packed PCM24, and PCM32 input.
+
+### AUDIT-0037 — Loopback gaps desynchronize mic and meeting audio
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `Services/AudioTimeline.cs`, `Services/ILoopbackCapture.cs`, `Services/LoopbackAudioSession.cs`
+
+**What:** Device loopback can omit packets while nothing is rendering, while the microphone continues, so the WAVs no longer share a timeline.
+
+**Fix:** Use a shared QPC timeline, fill missing packet intervals and late-starting streams with bounded silence writes, and align both streams through pause/resume.
+
+### AUDIT-0038 — Mixed output truncates the microphone tail
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `Services/AudioExport.cs` `TryMixWavSegments`
+
+**What:** The mixer stopped at the loopback frame count, dropping mic audio when the loopback track ended first.
+
+**Fix:** Mix through the longer duration and zero-pad the shorter stream. Report snapshot and mix failures rather than silently omitting audio.
+
+### AUDIT-0039 — Unchanged settings restart audio streams
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `Services/CaptureController.cs` `ApplySettings` / `SyncAudio`
+
+**What:** Any settings save during capture re-opened WASAPI and inserted another resume gap even when audio settings were unchanged.
+
+**Fix:** Cache applied audio/microphone toggles and only enqueue lifecycle changes when those values change. Keep same-path starts idempotent through the session chain.
+
+### AUDIT-0040 — Audio capture does not recover from device removal
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `Services/LoopbackAudioSession.cs` `Pump`
+
+**What:** Device invalidation ended the pump and left audio stopped until the user manually paused and resumed capture.
+
+**Fix:** Retry invalidated WASAPI devices up to five consecutive times with a cancellable one-second delay, keeping the same WAV writer/timeline; then fail soft while captions continue.
+
+### AUDIT-0041 — Multipart WAV overwrite on failed export
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `Services/WavPublication.cs`
+
+**What:** A later copy failure can destroy a prior recording.
+
+**Fix:** Stage all WAV parts beside the destination. Use backups for replacements and roll back in reverse order after a publication failure. Preserve recovery files if rollback itself fails.
+
+### AUDIT-0042 — Stop clears the session after audio export fails
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `TranscriptExportWorkflow`
+
+**What:** A successful transcript write hides a failed audio save.
+
+**Fix:** Track audio completion separately from transcript success. Keep the scribe available after a failed or partial audio export, including missing recorded parts.
+
+### AUDIT-0043 — Cleanup removes current WAV parts
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `SettingsViewModel`
+
+**What:** Closed rollover parts are vulnerable to Clear.
+
+**Fix:** Pass the active transcript path to Settings and exclude its transcript, playback, microphone and rollover files from cleanup.
+
+### AUDIT-0044 — Disabled streams accumulate silence
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `LoopbackAudioSession`
+
+**What:** Pause pads streams that were switched off.
+
+**Fix:** Freeze the master recording clock when Capture Audio is disabled. Only finalize padding for a pump that actually ran.
+
+### AUDIT-0045 — Reconciliation double-counts writes
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `AudioDiskBudget`
+
+**What:** A directory scan may include reserved bytes already written.
+
+**Fix:** Discard scans that overlap capture reservations. Keep the existing byte count until a stable scan and release export reservations independently.
+
+### AUDIT-0046 — Shutdown races final autosave
+
+**Status:** DONE
+**Priority:** HIGH
+
+**Where:** `App.xaml.cs`
+
+**What:** Background disposal can end with the process.
+
+**Fix:** Stop both devices and await controller disposal before normal shutdown. Allow up to one second for finalization during Windows session ending.
+
+### AUDIT-0047 — Silence padding delays cancellation
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `LoopbackAudioSession`
+
+**What:** Long gaps hold the writer lock for many writes.
+
+**Fix:** Signal cancellation before waiting for the writer lock, check the token and epoch between silence chunks, and cap final padding at the normal polling allowance.
+
+### AUDIT-0048 — Log file grows without a size limit
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `Core/Logging/FileLog.cs`
+
+**What:** A long-running instance keeps appending to one log.
+
+**Fix:** Rotate at 10 MiB per file, bound oversized UTF-8 entries and keep up to ten files.
+
+### AUDIT-0049 — Export opens all WAV parts
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `Services/Pcm16Sequence.cs`
+
+**What:** Handle usage scales with recording duration.
+
+**Fix:** Read fixed-length part metadata, then open one PCM stream per track on demand. Close it when advancing to another part.
+
+### AUDIT-0050 — Audio-only recordings cannot be saved
+
+**Status:** DONE
+**Priority:** MED
+
+**Where:** `MainViewModel`
+
+**What:** Save requires OCR text.
+
+**Fix:** Enable Save and Stop for recorded audio without OCR text. Skip transcript cleanup and the empty text file. Keep Copy text-only.
+
+### AUDIT-0051 — Repeated startup scans block the UI
+
+**Status:** DONE
+**Priority:** LOW
+
+**Where:** `App.xaml.cs`
+
+**What:** Startup enumerates the same folder multiple times.
+
+**Fix:** Run a single directory pass for retention, header repair and cache totals on a worker. Keep capture disabled until maintenance finishes.
+
+### AUDIT-0052 — Export and session responsibilities overlap
+
+**Status:** DONE
+**Priority:** LOW
+
+**Where:** `Services/Pcm16Sequence.cs`, `Services/WavPublication.cs`, `Services/WavSegmentWriter.cs`
+
+**What:** Large classes combine coordination and low-level file handling.
+
+**Fix:** Extract PCM sequence reading, WAV publication and recording segment management into separate classes. Keep lifecycle and device coordination in the session.

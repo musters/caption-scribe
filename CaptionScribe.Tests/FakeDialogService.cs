@@ -17,6 +17,7 @@ namespace CaptionScribe.Tests
         public bool? LastOfferFolderGroup { get; private set; }
         public string? SaveFilePathResult { get; set; }
         public bool ShowSettingsResult { get; set; }
+        public Action<AppSettings>? ApplySettings { get; set; }
 
         public int ShowSettingsCalls { get; private set; }
         public int ShowHelpCalls { get; private set; }
@@ -41,7 +42,7 @@ namespace CaptionScribe.Tests
             LastOfferFolderGroup = offerFolderGroup;
             return MeetingTitleResult is null ? null : new MeetingTitleChoice(MeetingTitleResult, GroupInFolderResult);
         }
-        public string? PickSaveFile(string suggestedFileName, string? initialDirectory)
+        public string? PickSaveFile(string suggestedFileName, string? initialDirectory, bool audioOnly = false)
         {
             LastSuggestedFileName = suggestedFileName;
             return SaveFilePathResult;
@@ -49,7 +50,12 @@ namespace CaptionScribe.Tests
         public string? PickFolder(string? initialDirectory) => FolderToReturn;
         public void Info(string title, string message) { LastInfoTitle = title; LastInfoMessage = message; }
         public bool CopyToClipboard(string text) { LastClipboardText = text; return true; }
-        public bool ShowSettings(AppSettings settings) { ShowSettingsCalls++; return ShowSettingsResult; }
+        public bool ShowSettings(AppSettings settings, string? currentTranscript = null)
+        {
+            ShowSettingsCalls++;
+            if (ShowSettingsResult) ApplySettings?.Invoke(settings);
+            return ShowSettingsResult;
+        }
         public void ShowHelp() { ShowHelpCalls++; }
         public void ShowAbout(string autoSavePath) { ShowAboutCalls++; LastAboutPath = autoSavePath; }
     }

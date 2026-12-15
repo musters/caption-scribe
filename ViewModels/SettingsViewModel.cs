@@ -35,6 +35,7 @@ namespace CaptionScribe.ViewModels
         private bool _focusSwitch;
         private bool _requireTeams;
         private bool _enhanceForOcr;
+        private bool _alwaysOnTop;
         private bool _showAllOutput;
         private bool _showTimestamps;
         private bool _timestampsPerTurn;
@@ -44,14 +45,18 @@ namespace CaptionScribe.ViewModels
         private bool _enableParticipantCapture;
         private bool _enableCaptureAudio;
         private bool _enableMicrophoneCapture;
+        private string _audioDiskBudgetGb;
         private bool _runOnStartup;
 
         /// <summary>Raised with the dialog result when the user saves; the view closes accordingly.</summary>
         public event EventHandler<bool>? CloseRequested;
 
+        private readonly string? _currentTranscript;
+
         public SettingsViewModel(AppSettings settings, IDialogService dialogs, Func<string?> detectTeamsTitle,
-            IStartupLaunchService startup, ILog log)
+            IStartupLaunchService startup, ILog log, string? currentTranscript = null)
         {
+            _currentTranscript = currentTranscript;
             _settings = settings;
             _dialogs = dialogs;
             _detectTeamsTitle = detectTeamsTitle;
@@ -69,6 +74,7 @@ namespace CaptionScribe.ViewModels
             _focusSwitch = settings.FocusSwitchEnabled;
             _requireTeams = settings.RequireTeamsWindow;
             _enhanceForOcr = settings.EnhanceForOcr;
+            _alwaysOnTop = settings.AlwaysOnTop;
             _showAllOutput = settings.ShowAllOutput;
             _showTimestamps = settings.ShowTimestamps;
             _timestampsPerTurn = settings.TimestampsPerTurn;
@@ -78,6 +84,7 @@ namespace CaptionScribe.ViewModels
             _enableParticipantCapture = settings.EnableParticipantCapture;
             _enableCaptureAudio = settings.EnableCaptureAudio;
             _enableMicrophoneCapture = settings.EnableMicrophoneCapture;
+            _audioDiskBudgetGb = Str(settings.AudioDiskBudgetGb);
             _startupEnabledAtOpen = startup.IsEnabled();
             _runOnStartup = _startupEnabledAtOpen;
 
@@ -135,6 +142,7 @@ namespace CaptionScribe.ViewModels
         public bool FocusSwitch { get => _focusSwitch; set => Set(ref _focusSwitch, value); }
         public bool RequireTeams { get => _requireTeams; set => Set(ref _requireTeams, value); }
         public bool EnhanceForOcr { get => _enhanceForOcr; set => Set(ref _enhanceForOcr, value); }
+        public bool AlwaysOnTop { get => _alwaysOnTop; set => Set(ref _alwaysOnTop, value); }
         public bool ShowAllOutput { get => _showAllOutput; set => Set(ref _showAllOutput, value); }
         public bool ShowTimestamps { get => _showTimestamps; set => Set(ref _showTimestamps, value); }
         public bool TimestampsPerTurn { get => _timestampsPerTurn; set => Set(ref _timestampsPerTurn, value); }
@@ -148,6 +156,12 @@ namespace CaptionScribe.ViewModels
         public bool EnableParticipantCapture { get => _enableParticipantCapture; set => Set(ref _enableParticipantCapture, value); }
         public bool EnableCaptureAudio { get => _enableCaptureAudio; set => Set(ref _enableCaptureAudio, value); }
         public bool EnableMicrophoneCapture { get => _enableMicrophoneCapture; set => Set(ref _enableMicrophoneCapture, value); }
+        public string AudioDiskBudgetGb
+        {
+            get => _audioDiskBudgetGb;
+            set { if (Set(ref _audioDiskBudgetGb, value)) ValidateInt(value,
+                AppSettings.MinAudioDiskBudgetGb, AppSettings.MaxAudioDiskBudgetGb, nameof(AudioDiskBudgetGb)); }
+        }
         public bool RunOnStartup { get => _runOnStartup; set => Set(ref _runOnStartup, value); }
 
         // True when any field differs from the saved settings (Save stays disabled until then).
@@ -163,6 +177,7 @@ namespace CaptionScribe.ViewModels
             || _focusSwitch != _settings.FocusSwitchEnabled
             || _requireTeams != _settings.RequireTeamsWindow
             || _enhanceForOcr != _settings.EnhanceForOcr
+            || _alwaysOnTop != _settings.AlwaysOnTop
             || _showAllOutput != _settings.ShowAllOutput
             || _showTimestamps != _settings.ShowTimestamps
             || _timestampsPerTurn != _settings.TimestampsPerTurn
@@ -172,6 +187,7 @@ namespace CaptionScribe.ViewModels
             || _enableParticipantCapture != _settings.EnableParticipantCapture
             || _enableCaptureAudio != _settings.EnableCaptureAudio
             || _enableMicrophoneCapture != _settings.EnableMicrophoneCapture
+            || _audioDiskBudgetGb != Str(_settings.AudioDiskBudgetGb)
             || _runOnStartup != _startupEnabledAtOpen;
 
         // ---- INotifyDataErrorInfo ----
@@ -196,11 +212,11 @@ namespace CaptionScribe.ViewModels
         {
             var dir = TranscriptAutoSaver.DirectoryFor(AutoSaveDir);
             if (!_dialogs.ConfirmYesNo("Clear autosave folder",
-                    $"Delete all autosaved transcripts and audio in:\n{dir}\n\nThis cannot be undone."))
+                    $"Delete autosaved transcripts and audio except the current scribe in:\n{dir}\n\nThis cannot be undone."))
                 return;
 
-            int removed = TranscriptAutoSaver.ClearDirectory(AutoSaveDir)
-                + AudioAutoSave.ClearDirectory(AutoSaveDir);
+            int removed = TranscriptAutoSaver.ClearDirectory(AutoSaveDir, _currentTranscript)
+                + AudioAutoSave.ClearDirectory(AutoSaveDir, _currentTranscript);
             _dialogs.Info("Autosave folder",
                 removed == 0
                     ? "There were no autosaved files to remove."
@@ -267,6 +283,7 @@ namespace CaptionScribe.ViewModels
             _settings.FocusSwitchEnabled = FocusSwitch;
             _settings.RequireTeamsWindow = RequireTeams;
             _settings.EnhanceForOcr = EnhanceForOcr;
+            _settings.AlwaysOnTop = AlwaysOnTop;
             _settings.ShowAllOutput = ShowAllOutput;
             _settings.ShowTimestamps = ShowTimestamps;
             _settings.TimestampsPerTurn = TimestampsPerTurn;
@@ -276,6 +293,7 @@ namespace CaptionScribe.ViewModels
             _settings.EnableParticipantCapture = EnableParticipantCapture;
             _settings.EnableCaptureAudio = EnableCaptureAudio;
             _settings.EnableMicrophoneCapture = EnableMicrophoneCapture;
+            _settings.AudioDiskBudgetGb = Int(AudioDiskBudgetGb);
 
             CloseRequested?.Invoke(this, true);
         }
@@ -315,6 +333,7 @@ namespace CaptionScribe.ViewModels
             ValidateDouble(Threshold, AppSettings.MinSimilarityThreshold, AppSettings.MaxSimilarityThreshold, nameof(Threshold));
             ValidateInt(Settle, AppSettings.MinFocusSettleMs, AppSettings.MaxFocusSettleMs, nameof(Settle));
             ValidateInt(AutoSavePromptThreshold, AppSettings.MinAutoSavePromptThreshold, AppSettings.MaxAutoSavePromptThreshold, nameof(AutoSavePromptThreshold));
+            ValidateInt(AudioDiskBudgetGb, AppSettings.MinAudioDiskBudgetGb, AppSettings.MaxAudioDiskBudgetGb, nameof(AudioDiskBudgetGb));
         }
 
         private void ValidateDouble(string text, double min, double max, string propertyName)

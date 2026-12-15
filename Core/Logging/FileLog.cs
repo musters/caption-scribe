@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace CaptionScribe.Core.Logging
 {
@@ -15,21 +16,31 @@ namespace CaptionScribe.Core.Logging
 
         private readonly object _gate = new();
         private readonly Func<bool> _debugEnabled;
-        private readonly string _path;
+        internal const int MaxLogBytes = 10 * 1024 * 1024;
+        private readonly string _directory;
+        private readonly int _maxBytes;
+        private string _path;
 
         public FileLog(Func<bool> debugEnabled, string? directory = null)
+            : this(debugEnabled, directory, MaxLogBytes) { }
+
+        internal FileLog(Func<bool> debugEnabled, string? directory, int maxBytes)
         {
+            _maxBytes = maxBytes;
             _debugEnabled = debugEnabled;
             var dir = directory ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "CaptionScribe", "logs");
             Directory.CreateDirectory(dir);
             Prune(dir);
-            _path = Path.Combine(dir, $"log-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            _directory = dir;
+            _path = NextPath();
         }
 
         /// <summary>Full path of the file this instance writes to.</summary>
-        public string FilePath => _path;
+        public string FilePath { get { lock (_gate) return _path; } }
+
+        private string NextPath() => Path.Combine(_directory, $"log-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.txt");
 
         public bool IsDebugEnabled => _debugEnabled();
 
@@ -51,7 +62,21 @@ namespace CaptionScribe.Core.Logging
 
             lock (_gate)
             {
-                try { File.AppendAllText(_path, line + Environment.NewLine); }
+                try
+                {
+                    int bytes = Encoding.UTF8.GetByteCount(line + Environment.NewLine);
+                    if (bytes > _maxBytes)
+                    {
+                        line = line[..Math.Min(line.Length, (_maxBytes - 8) / 3)] + "...";
+                        bytes = Encoding.UTF8.GetByteCount(line + Environment.NewLine);
+                    }
+                    if (File.Exists(_path) && new FileInfo(_path).Length + bytes > _maxBytes)
+                    {
+                        Prune(_directory);
+                        _path = NextPath();
+                    }
+                    File.AppendAllText(_path, line + Environment.NewLine);
+                }
                 catch { /* logging must never throw */ }
             }
         }

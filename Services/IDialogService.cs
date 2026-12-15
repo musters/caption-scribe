@@ -30,7 +30,7 @@ namespace CaptionScribe.Services
         MeetingTitleChoice? PromptMeetingTitle(bool offerFolderGroup);
 
         /// <summary>Save-file picker; returns the chosen path, or null if cancelled.</summary>
-        string? PickSaveFile(string suggestedFileName, string? initialDirectory);
+        string? PickSaveFile(string suggestedFileName, string? initialDirectory, bool audioOnly = false);
 
         /// <summary>Folder picker; returns the chosen folder, or null if cancelled.</summary>
         string? PickFolder(string? initialDirectory);
@@ -38,7 +38,7 @@ namespace CaptionScribe.Services
         void Info(string title, string message);
         bool CopyToClipboard(string text);
 
-        bool ShowSettings(AppSettings settings);
+        bool ShowSettings(AppSettings settings, string? currentTranscript = null);
         void ShowHelp();
         void ShowAbout(string autoSavePath);
     }

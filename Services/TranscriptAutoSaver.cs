@@ -140,7 +140,9 @@ namespace CaptionScribe.Services
             var stamp = $"scribe-{DateTime.Now:yyyyMMdd-HHmmss}";
             var path = Path.Combine(dir, stamp + ".txt");
             // Guard against two rolls within the same second landing on one file.
-            for (int n = 2; File.Exists(path); n++)
+            for (int n = 2; File.Exists(path) || File.Exists(AudioAutoSave.WavPathForTranscript(path)) ||
+                File.Exists(AudioAutoSave.MicWavPathForTranscript(path)) ||
+                string.Equals(path, _path, StringComparison.OrdinalIgnoreCase); n++)
                 path = Path.Combine(dir, $"{stamp}-{n}.txt");
             return path;
         }
@@ -179,7 +181,7 @@ namespace CaptionScribe.Services
         }
 
         /// <summary>Deletes autosaved transcripts in the folder; returns how many were removed.</summary>
-        public static int ClearDirectory(string? configuredDir)
+        public static int ClearDirectory(string? configuredDir, string? currentTranscript = null)
         {
             var dir = DirectoryFor(configuredDir);
             if (!Directory.Exists(dir))
@@ -188,6 +190,8 @@ namespace CaptionScribe.Services
             int deleted = 0;
             foreach (var file in Directory.GetFiles(dir, "scribe-*.txt"))
             {
+                if (string.Equals(Path.GetFileName(file), Path.GetFileName(currentTranscript), StringComparison.OrdinalIgnoreCase))
+                    continue;
                 try { File.Delete(file); deleted++; } catch { /* skip a locked file */ }
             }
             return deleted;

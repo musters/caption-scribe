@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -60,35 +61,39 @@ namespace CaptionScribe.ViewModels
             }
         }
 
-        public async Task<bool> SaveAsync()
+        internal readonly record struct SaveOutcome(bool Saved, bool AudioIncomplete)
+        {
+            public bool Complete => Saved && !AudioIncomplete;
+        }
+
+        public async Task<SaveOutcome> SaveAsync()
         {
             if (Interlocked.CompareExchange(ref _saveGate, 1, 0) != 0)
-                return false;
+                return default;
 
             _setBusy(true, "Saving transcript…");
             try
             {
                 var snapshot = await Task.Run(() => _controller.GetExportSnapshot()).ConfigureAwait(true);
-                bool hasAudio = AudioExport.HasUsefulWav(snapshot.AudioWavPath)
-                    || AudioExport.HasUsefulWav(snapshot.MicWavPath);
+                bool hasAudio = snapshot.AudioWavPaths.Count > 0 || snapshot.MicWavPaths.Count > 0;
                 bool hasParticipants = _settings.EnableParticipantCapture && _participants.Count > 0;
                 bool offerFolder = hasAudio || hasParticipants;
 
-                var cleanup = _dialogs.AskSaveCleanup();
+                bool audioOnly = hasAudio && snapshot.Timed.Count == 0 && string.IsNullOrEmpty(snapshot.Plain);
+                var cleanup = audioOnly ? SaveCleanup.AsIs : _dialogs.AskSaveCleanup();
                 if (cleanup is null)
-                    return false;
+                    return default;
 
                 var titleChoice = _dialogs.PromptMeetingTitle(offerFolder);
                 if (titleChoice is null)
-                    return false;
+                    return default;
 
                 var suggested = TranscriptExport.SuggestedFileName(snapshot.StartedAt, titleChoice.Value.Title);
-                var path = _dialogs.PickSaveFile(suggested, _settings.DefaultSaveDirectory);
+                if (audioOnly)
+                    suggested = Path.ChangeExtension(suggested, ".mp3");
+                var path = _dialogs.PickSaveFile(suggested, _settings.DefaultSaveDirectory, audioOnly);
                 if (path is null)
-                    return false;
-
-                if (titleChoice.Value.GroupInFolder && offerFolder)
-                    path = MoveIntoMeetingFolder(path, suggested);
+                    return default;
 
                 bool timestamps = _settings.ShowTimestamps;
                 bool perTurn = _settings.TimestampsPerTurn;
@@ -97,6 +102,9 @@ namespace CaptionScribe.ViewModels
                 {
                     await Task.Run(() =>
                     {
+                        if (titleChoice.Value.GroupInFolder && offerFolder)
+                            path = MoveIntoMeetingFolder(path, suggested);
+                        if (audioOnly) return;
                         string text = TranscriptExport.Build(cleanupMode, timestamps, perTurn, snapshot.Timed, snapshot.Plain);
                         _fileWriter.Write(path, text);
                     }).ConfigureAwait(true);
@@ -104,13 +112,12 @@ namespace CaptionScribe.ViewModels
                 catch (Exception ex)
                 {
                     _dialogs.Info("Save failed", ex.Message);
-                    return false;
+                    return default;
                 }
 
                 await WriteParticipantsImageAsync(path, titleChoice.Value.Title.Trim(), snapshot.StartedAt).ConfigureAwait(true);
-                if (hasAudio)
-                    await WriteAudioAsync(snapshot.AudioWavPath, snapshot.MicWavPath, path).ConfigureAwait(true);
-                return true;
+                bool audioComplete = !hasAudio || await WriteAudioAsync(snapshot, path).ConfigureAwait(true);
+                return new SaveOutcome(!audioOnly || audioComplete, !audioComplete);
             }
             finally
             {
@@ -130,22 +137,31 @@ namespace CaptionScribe.ViewModels
             return Path.Combine(folder, Path.GetFileName(pickedPath));
         }
 
-        private async Task WriteAudioAsync(string? wavPath, string? micWavPath, string transcriptPath)
+        private async Task<bool> WriteAudioAsync(TranscriptSnapshot snapshot,
+            string transcriptPath)
         {
             string destBase = Path.Combine(
                 Path.GetDirectoryName(transcriptPath) ?? "",
                 Path.GetFileNameWithoutExtension(transcriptPath));
             try
             {
-                await Task.Run(() =>
+                var result = await Task.Run(() =>
                 {
                     _controller.FlushAudioForExport();
-                    AudioExport.TrySaveListeningFile(wavPath, destBase, micWavPath);
+                    var loop = snapshot.AudioWavPaths;
+                    var mic = snapshot.MicWavPaths;
+                    string? directory = Path.GetDirectoryName(loop.Count > 0 ? loop[0] : mic[0]);
+                    return AudioExport.TrySaveListeningFiles(loop, mic, destBase, directory,
+                        budget: snapshot.AudioBudget, sealPausedAudio: snapshot.SealPausedAudio);
                 }).ConfigureAwait(true);
+                if (!string.IsNullOrWhiteSpace(result.Warning))
+                    _dialogs.Info("Meeting audio", result.Warning);
+                return result.Path != null && !result.Partial;
             }
             catch (Exception ex)
             {
                 _dialogs.Info("Meeting audio", "Could not save the audio file: " + ex.Message);
+                return false;
             }
         }
 

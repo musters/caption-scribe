@@ -44,7 +44,10 @@ namespace CaptionScribe.Services
 
             try
             {
-                return merged.Deserialize<AppSettings>() ?? new AppSettings();
+                var settings = merged.Deserialize<AppSettings>() ?? new AppSettings();
+                settings.AudioDiskBudgetGb = Math.Clamp(settings.AudioDiskBudgetGb,
+                    AppSettings.MinAudioDiskBudgetGb, AppSettings.MaxAudioDiskBudgetGb);
+                return settings;
             }
             catch (Exception ex)
             {

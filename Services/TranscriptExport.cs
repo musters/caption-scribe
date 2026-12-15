@@ -10,19 +10,31 @@ namespace CaptionScribe.Services
     {
         public TranscriptSnapshot(IReadOnlyList<TimedLine> timed, string plain, DateTime startedAt,
             string? audioWavPath = null, string? micWavPath = null)
+            : this(timed, plain, startedAt,
+                audioWavPath is null ? Array.Empty<string>() : new[] { audioWavPath },
+                micWavPath is null ? Array.Empty<string>() : new[] { micWavPath })
+        {
+        }
+
+        public TranscriptSnapshot(IReadOnlyList<TimedLine> timed, string plain, DateTime startedAt,
+            IReadOnlyList<string> audioWavPaths, IReadOnlyList<string> micWavPaths)
         {
             Timed = timed;
             Plain = plain;
             StartedAt = startedAt;
-            AudioWavPath = audioWavPath;
-            MicWavPath = micWavPath;
+            AudioWavPaths = audioWavPaths;
+            MicWavPaths = micWavPaths;
         }
 
+        internal Action? SealPausedAudio { get; init; }
+        internal AudioDiskBudget? AudioBudget { get; init; }
         public IReadOnlyList<TimedLine> Timed { get; }
         public string Plain { get; }
         public DateTime StartedAt { get; }
-        public string? AudioWavPath { get; }
-        public string? MicWavPath { get; }
+        public IReadOnlyList<string> AudioWavPaths { get; }
+        public IReadOnlyList<string> MicWavPaths { get; }
+        public string? AudioWavPath => AudioWavPaths.Count == 0 ? null : AudioWavPaths[0];
+        public string? MicWavPath => MicWavPaths.Count == 0 ? null : MicWavPaths[0];
     }
 
     public static class TranscriptExport

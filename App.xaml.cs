@@ -19,8 +19,6 @@ namespace CaptionScribe
 {
     public partial class App : Application, INotificationService
     {
-        private const long AutoSavePromptByteThreshold = 1L << 30;
-
         private CaptureController _controller = null!;
         private SettingsService _settingsService = null!;
         private AppSettings _settings = null!;
@@ -34,13 +32,23 @@ namespace CaptionScribe
         private SingleInstanceHost? _singleInstance;
         private int _handlesReleased;
 
-        // Set when Windows is logging off/shutting down, so exit never blocks the OS.
+        private Task? _shutdownTask;
+        private static readonly TimeSpan SessionEndGrace = TimeSpan.FromSeconds(1);
+
+        private Task BeginControllerShutdown() => _shutdownTask ??= Task.Run(() =>
+        {
+            try { _controller.Dispose(); }
+            catch (Exception ex) { _log?.Warning("Capture dispose failed: " + ex.Message); }
+        });
+
+        // Windows logoff has a short, bounded grace period.
         private bool _systemShutdown;
 
         private bool DebugLoggingEnabled() => _settings is { EnableDebugLogging: true };
 
-        private void ExitApp()
+        private async void ExitApp()
         {
+            if (_shutdownTask != null && !_systemShutdown) return;
             // Warn before discarding an in-progress capture — but never block an OS-driven shutdown.
             if (!_systemShutdown && _controller.IsRunning &&
                 !_dialogs.ConfirmYesNo("Exit Caption Scribe",
@@ -50,9 +58,13 @@ namespace CaptionScribe
                     "\n\nExit anyway?"))
                 return;
 
-            _controller.Stop();
             _mainWindow.AllowClose = true;
-            Shutdown();
+            _viewModel.SetLifecycleBusy(true, "Finishing autosave…");
+            if (_systemShutdown)
+                BeginControllerShutdown().Wait(SessionEndGrace);
+            else
+                await BeginControllerShutdown();
+            if (!Dispatcher.HasShutdownStarted) Shutdown();
         }
 
         private static bool HasStartupArgument(string[] args)
@@ -67,7 +79,7 @@ namespace CaptionScribe
             Dispatcher.InvokeAsync(() => _tray.ShowBalloon(message, WinForms.ToolTipIcon.Info));
         }
 
-        // While capturing, the top-most window must not sit over the capture region (it would be OCR'd in
+        // While capturing, the main window must not sit over the capture region (it would be OCR'd in
         // place of the captions). If it overlaps, move it to the nearest clear working-area corner.
         private void KeepMainWindowClearOfRegion()
         {
@@ -92,40 +104,31 @@ namespace CaptionScribe
                 Win32.MoveWindowTo(hwnd, x, y, win.Width, win.Height);
         }
 
-        private void ManageAutoSaveCacheOnStartup(WpfDialogService dialogs, bool prompt)
+        private async Task ManageAutoSaveCacheOnStartup(WpfDialogService dialogs, bool prompt)
         {
             try
             {
-                int wavRepaired = AudioAutoSave.RepairHeaders(_settings.AutoSaveDirectory);
-                if (wavRepaired > 0)
-                    _log.Info($"Repaired {wavRepaired} autosave audio header(s).");
-
-                int wavRemoved = AudioAutoSave.DeleteOlderThan(_settings.AutoSaveDirectory, AudioAutoSave.Retention);
-                if (wavRemoved > 0)
-                    _log.Info($"Deleted {wavRemoved} autosave audio file(s) older than 7 days.");
-
-                if (_settings.AutoDeleteOldAutoSaves)
-                {
-                    int removed = TranscriptAutoSaver.DeleteSavesOlderThan(_settings.AutoSaveDirectory, TranscriptAutoSaver.DefaultRetention);
-                    if (removed > 0)
-                        _log.Info($"Deleted {removed} autosave file(s) older than a month.");
-                }
-
-                if (!prompt)
-                    return;
-
-                int count = TranscriptAutoSaver.CountSaves(_settings.AutoSaveDirectory)
-                    + AudioAutoSave.CountFiles(_settings.AutoSaveDirectory);
-                long totalBytes = TranscriptAutoSaver.TotalBytes(_settings.AutoSaveDirectory)
-                    + AudioAutoSave.TotalBytes(_settings.AutoSaveDirectory);
-                if ((count > _settings.AutoSavePromptThreshold || totalBytes >= AutoSavePromptByteThreshold) &&
+                var summary = await Task.Run(() => AutosaveMaintenance.Run(
+                    _settings.AutoSaveDirectory, _settings.AutoDeleteOldAutoSaves));
+                if (summary.Repaired > 0 || summary.Removed > 0)
+                    _log.Info($"Autosave maintenance repaired {summary.Repaired} and removed {summary.Removed} files.");
+                if (!prompt || Dispatcher.HasShutdownStarted) return;
+                int count = summary.Count;
+                long totalBytes = summary.TotalBytes;
+                long audioBytes = summary.AudioBytes;
+                double audioBudgetGb = _settings.AudioDiskBudgetGb;
+                string audioBudgetNote = audioBytes >= audioBudgetGb * AudioAutoSave.BytesPerGb * AudioDiskBudget.WarnFraction
+                    ? $"Audio uses {audioBytes / (double)AudioAutoSave.BytesPerGb:F1} GB of the {audioBudgetGb:0.##} GB audio budget.\n\n"
+                    : "";
+                if ((count > _settings.AutoSavePromptThreshold || totalBytes >= AudioAutoSave.CachePromptByteThreshold) &&
                     dialogs.ConfirmYesNo("Autosave cache",
                         $"The autosave folder holds {count} files ({FormatBytes(totalBytes)}).\n\n" +
+                        audioBudgetNote +
                         $"{TranscriptAutoSaver.DirectoryFor(_settings.AutoSaveDirectory)}\n\n" +
                         "Clear them now?"))
                 {
-                    int cleared = TranscriptAutoSaver.ClearDirectory(_settings.AutoSaveDirectory)
-                        + AudioAutoSave.ClearDirectory(_settings.AutoSaveDirectory);
+                    int cleared = await Task.Run(() => TranscriptAutoSaver.ClearDirectory(_settings.AutoSaveDirectory)
+                        + AudioAutoSave.ClearDirectory(_settings.AutoSaveDirectory));
                     _log.Info($"Cleared {cleared} autosave file(s) at startup.");
                 }
             }
@@ -190,7 +193,7 @@ namespace CaptionScribe
             ExitApp();
         }
 
-        private void OnStartup(object sender, StartupEventArgs e)
+        private async void OnStartup(object sender, StartupEventArgs e)
         {
             bool launchedAtStartup = HasStartupArgument(e.Args);
 
@@ -236,9 +239,11 @@ namespace CaptionScribe
                     onStop: () => RunTray(_viewModel.StopCommand),
                     onShowRegion: () => RunTray(_viewModel.HighlightCommand),
                     onSetRegion: () => RunTray(_viewModel.SelectRegionCommand),
+                    onToggleAlwaysOnTop: _viewModel.ToggleAlwaysOnTop,
                     onSettings: () => RunTray(_viewModel.SettingsCommand),
                     onExit: () => RunTray(_viewModel.ExitCommand));
                 _tray.SetActive(_viewModel.IsCapturing);
+                _tray.SetAlwaysOnTop(_viewModel.AlwaysOnTop);
 
                 _singleInstance.Listen(ShowMainWindow, Dispatcher);
 
@@ -247,7 +252,10 @@ namespace CaptionScribe
 
                 WarnIfOcrUnavailable(showBalloon: !launchedAtStartup);
 
-                ManageAutoSaveCacheOnStartup(_dialogs, prompt: !launchedAtStartup);
+                _viewModel.SetLifecycleBusy(true, "Checking autosaves…");
+                await ManageAutoSaveCacheOnStartup(_dialogs, prompt: !launchedAtStartup);
+                if (!Dispatcher.HasShutdownStarted && _shutdownTask == null)
+                    _viewModel.SetLifecycleBusy(false);
                 ready = true;
             }
             finally
@@ -264,15 +272,8 @@ namespace CaptionScribe
             _singleInstance?.Dispose();
             _singleInstance = null;
             _regionService?.Dispose();
-            var controller = _controller;
-            if (controller is not null)
-            {
-                ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    try { controller.Dispose(); }
-                    catch (Exception ex) { _log?.Warning("Capture dispose failed: " + ex.Message); }
-                });
-            }
+            if (_controller != null && _shutdownTask == null)
+                _ = BeginControllerShutdown();
             _tray?.Dispose();
         }
 
@@ -294,6 +295,12 @@ namespace CaptionScribe
                 _tray.SetActive(_viewModel.IsCapturing);
             else if (e.PropertyName is nameof(MainViewModel.IsBusy))
                 _tray.SetBusy(_viewModel.IsBusy);
+            else if (e.PropertyName is nameof(MainViewModel.AlwaysOnTop))
+            {
+                _tray.SetAlwaysOnTop(_viewModel.AlwaysOnTop);
+                if (_viewModel.AlwaysOnTop && _mainWindow.IsVisible)
+                    KeepMainWindowClearOfRegion();
+            }
         }
 
         private static bool Overlaps(Win32.RECT a, Win32.RECT b)

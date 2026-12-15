@@ -4,7 +4,7 @@
         Title="Caption Scribe"
         Height="392" Width="680"
         WindowStartupLocation="CenterScreen"
-        Topmost="True"
+        Topmost="{Binding AlwaysOnTop, Mode=OneWay}"
         Background="#F0F0F0"
         PreviewKeyDown="OnWindowPreviewKeyDown">
     <Window.Resources>
@@ -158,7 +158,7 @@
                     <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" Foreground="#555" />
                 </StackPanel>
                 <ProgressBar Grid.Column="1" Width="56" Height="8" Margin="12,0" Minimum="0" Maximum="1"
-                             Value="{Binding AudioLevel}"
+                             Value="{Binding AudioLevel, Mode=OneWay}"
                              Visibility="{Binding IsAudioMeterVisible, Converter={StaticResource BoolToVis}}"
                              ToolTip="Meeting audio level (live while recording)">
                     <ProgressBar.Style>

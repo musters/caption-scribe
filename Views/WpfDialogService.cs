@@ -84,11 +84,11 @@ namespace CaptionScribe.Views
             return dialog.ShowDialog() == WinForms.DialogResult.OK ? dialog.SelectedPath : null;
         }
 
-        public string? PickSaveFile(string suggestedFileName, string? initialDirectory)
+        public string? PickSaveFile(string suggestedFileName, string? initialDirectory, bool audioOnly = false)
         {
             using var dialog = new WinForms.SaveFileDialog
             {
-                Filter = "Text file (*.txt)|*.txt|Markdown (*.md)|*.md",
+                Filter = audioOnly ? "Meeting audio (*.mp3)|*.mp3" : "Text file (*.txt)|*.txt|Markdown (*.md)|*.md",
                 FileName = suggestedFileName,
             };
             if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
@@ -129,9 +129,9 @@ namespace CaptionScribe.Views
             dialog.ShowDialog();
         }
 
-        public bool ShowSettings(AppSettings settings)
+        public bool ShowSettings(AppSettings settings, string? currentTranscript = null)
         {
-            var vm = new SettingsViewModel(settings, this, DetectTeamsWindowTitle, _startup, _log);
+            var vm = new SettingsViewModel(settings, this, DetectTeamsWindowTitle, _startup, _log, currentTranscript);
             var dialog = new SettingsWindow { DataContext = vm };
             void OnClose(object? _, bool result) => dialog.DialogResult = result;
             vm.CloseRequested += OnClose;

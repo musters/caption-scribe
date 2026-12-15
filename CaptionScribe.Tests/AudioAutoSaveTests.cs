@@ -13,6 +13,81 @@ namespace CaptionScribe.Tests
         public AudioAutoSaveTests() => Directory.CreateDirectory(_dir);
 
         [Fact]
+        public void Maintenance_AppliesRetentionRepairsAndCountsInOnePass()
+        {
+            string path = Path.Combine(_dir, "scribe-a.wav");
+            using (var writer = new PcmWavWriter(path, 8000, 1))
+                writer.Write(new byte[100]);
+            using (var stream = File.OpenWrite(path))
+            {
+                stream.Position = 40;
+                stream.Write(new byte[4]);
+            }
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-a.txt"), new byte[20]);
+            File.WriteAllBytes(Path.Combine(_dir, "export-a.tmp.wav"), new byte[10]);
+            File.WriteAllBytes(Path.Combine(_dir, "unrelated.wav"), new byte[10]);
+            foreach (var name in new[] { "scribe-old.wav", "scribe-old.txt", "export-old.tmp.wav" })
+            {
+                string file = Path.Combine(_dir, name);
+                File.WriteAllBytes(file, new byte[5]);
+                File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-35));
+            }
+            var result = AutosaveMaintenance.Run(_dir, expireText: false);
+            Assert.Equal(new AutosaveSummary(3, 169, 154, 2, 1), result);
+            Assert.Equal(new AutosaveSummary(2, 164, 154, 1, 0), AutosaveMaintenance.Run(_dir, true));
+            Assert.True(File.Exists(Path.Combine(_dir, "unrelated.wav")));
+        }
+
+        [Fact]
+        public void WavPublication_LockedSecondPart_RestoresFirstAndRemovesStaging()
+        {
+            string[] sources = { Path.Combine(_dir, "a.wav"), Path.Combine(_dir, "b.wav") };
+            foreach (var source in sources) File.WriteAllText(source, "new");
+            string dest = Path.Combine(_dir, "meeting");
+            File.WriteAllText(dest + ".wav", "original");
+            using var locked = File.Create(dest + "-part2.wav");
+            Assert.ThrowsAny<IOException>(() => WavPublication.Publish(sources, dest));
+            Assert.Equal("original", File.ReadAllText(dest + ".wav"));
+            Assert.Equal(4, Directory.GetFiles(_dir).Length);
+        }
+
+        [Fact]
+        public void Sequence_ClosesEarlierPartsAndPreservesSnapshotBoundaries()
+        {
+            string[] paths = new string[50];
+            for (int i = 0; i < paths.Length; i++)
+            {
+                paths[i] = Path.Combine(_dir, $"scribe-x-part{i + 1}.wav");
+                using var writer = new PcmWavWriter(paths[i], 8000, 1);
+                writer.Write(new byte[] { (byte)i, 0 });
+            }
+            Assert.True(Pcm16Sequence.TryOpen(paths, FileShare.Read, out var sequence));
+            using (sequence)
+            {
+                using (var append = File.Open(paths[0], FileMode.Append, FileAccess.Write))
+                    append.Write(new byte[4]);
+                byte[] data = new byte[100];
+                Assert.Equal(100, sequence.ReadAtBytes(0, data, data.Length));
+                for (int i = 0; i < paths.Length; i++) Assert.Equal((byte)i, data[2 * i]);
+                using var exclusive = File.Open(paths[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            }
+        }
+
+        [Fact]
+        public void MissingRecordedTail_RemainsInSnapshotSoSaveCanReportFailure()
+        {
+            string first = Path.Combine(_dir, "scribe-live.wav");
+            using (var writer = new PcmWavWriter(first, 8000, 1))
+                writer.Write(new byte[160]);
+            string[] parts = { first, Path.Combine(_dir, "scribe-live-part2.wav") };
+            var snapshot = AudioExport.UsefulWavs(parts, recorded: true);
+            Assert.Equal(parts, snapshot);
+            var result = AudioExport.TrySaveListeningFiles(snapshot, Array.Empty<string>(), Path.Combine(_dir, "meeting"), _dir);
+            Assert.Null(result.Path);
+            Assert.NotNull(result.Warning);
+        }
+
+        [Fact]
         public void WavPathForTranscript_UsesSameStem()
         {
             Assert.Equal(@"C:\a\scribe-1.wav", AudioAutoSave.WavPathForTranscript(@"C:\a\scribe-1.txt"));
@@ -51,6 +126,30 @@ namespace CaptionScribe.Tests
             using (var writer = new PcmWavWriter(path, 8000, 1))
                 writer.Write(new byte[40]);
             Assert.False(AudioAutoSave.TryRepairHeader(path));
+        }
+
+        [Fact]
+        public void TryRepairHeader_AlignsPartialStereoFrame()
+        {
+            string path = Path.Combine(_dir, "scribe-partial.wav");
+            using (var writer = new PcmWavWriter(path, 8000, 2))
+                writer.Write(new byte[400]);
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite))
+            {
+                stream.Position = 40;
+                stream.Write(BitConverter.GetBytes(0u));
+                stream.Position = stream.Length;
+                stream.WriteByte(1);
+            }
+
+            Assert.True(AudioAutoSave.TryRepairHeader(path));
+            using var repaired = File.OpenRead(path);
+            using var reader = new BinaryReader(repaired);
+            repaired.Position = 40;
+            uint dataBytes = reader.ReadUInt32();
+            Assert.Equal(400u, dataBytes);
+            Assert.Equal(0u, dataBytes % 4);
+            Assert.Equal(PcmWavWriter.HeaderSize + 401, repaired.Length);
         }
 
         [Fact]
@@ -97,6 +196,25 @@ namespace CaptionScribe.Tests
             Assert.Equal(1, removed);
             Assert.False(File.Exists(old));
             Assert.True(File.Exists(recent));
+        }
+
+        [Fact]
+        public void DeleteStaleExportTemps_RemovesOnlyOldExportTemps()
+        {
+            string stale = Path.Combine(_dir, "export-old.tmp.wav");
+            string recent = Path.Combine(_dir, "export-new.tmp.wav");
+            string autosave = Path.Combine(_dir, "scribe-1.wav");
+            File.WriteAllBytes(stale, new byte[4]);
+            File.WriteAllBytes(recent, new byte[4]);
+            File.WriteAllBytes(autosave, new byte[4]);
+            File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddDays(-2));
+
+            int deleted = AudioAutoSave.DeleteStaleExportTemps(_dir);
+
+            Assert.Equal(1, deleted);
+            Assert.False(File.Exists(stale));
+            Assert.True(File.Exists(recent));
+            Assert.True(File.Exists(autosave));
         }
 
         [Fact]

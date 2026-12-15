@@ -20,12 +20,13 @@ namespace CaptionScribe.Services
         private readonly int _sampleRate;
         private readonly int _channels;
         private readonly int _blockAlign;
+        private readonly uint _maxDataBytes;
         private FileStream? _stream;
         private long _dataBytes;
         private long _lastHeaderFlushMs;
         private bool _disposed;
 
-        public PcmWavWriter(string path, int sampleRate, int channels)
+        public PcmWavWriter(string path, int sampleRate, int channels, uint maxDataBytes = MaxDataBytes)
         {
             if (sampleRate <= 0)
                 throw new ArgumentOutOfRangeException(nameof(sampleRate));
@@ -35,12 +36,20 @@ namespace CaptionScribe.Services
             _sampleRate = sampleRate;
             _channels = channels;
             _blockAlign = channels * (BitsPerSample / 8);
+            if (maxDataBytes < _blockAlign)
+                throw new ArgumentOutOfRangeException(nameof(maxDataBytes));
+            _maxDataBytes = maxDataBytes - maxDataBytes % (uint)_blockAlign;
             FilePath = path;
             string? dir = System.IO.Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
-            _stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
-            WriteHeaderUnlocked(0);
+            _stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, bufferSize: 1);
+            try { WriteHeaderUnlocked(0); }
+            catch
+            {
+                _stream.Dispose();
+                throw;
+            }
             _lastHeaderFlushMs = Environment.TickCount64;
         }
 
@@ -48,6 +57,7 @@ namespace CaptionScribe.Services
         public int SampleRate => _sampleRate;
         public int Channels => _channels;
         public int BlockAlign => _blockAlign;
+        public uint MaxDataBytesLimit => _maxDataBytes;
 
         public long DataBytes
         {
@@ -64,7 +74,7 @@ namespace CaptionScribe.Services
             lock (_gate)
             {
                 EnsureOpen();
-                if ((ulong)_dataBytes + (uint)pcm.Length > MaxDataBytes)
+                if ((ulong)_dataBytes + (uint)pcm.Length > _maxDataBytes)
                     return false;
                 _stream!.Write(pcm);
                 _dataBytes += pcm.Length;
@@ -78,6 +88,24 @@ namespace CaptionScribe.Services
         public void FlushHeader() => FlushHeader(toDisk: false);
 
         public void FlushToDisk() => FlushHeader(toDisk: true);
+
+        public void CloseForRollover()
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                if (_stream is null)
+                    return;
+                try { FlushHeaderUnlocked(toDisk: false); }
+                finally
+                {
+                    _stream.Dispose();
+                    _stream = null;
+                }
+            }
+        }
 
         private void FlushHeader(bool toDisk)
         {
@@ -114,7 +142,7 @@ namespace CaptionScribe.Services
 
         private void FlushHeaderUnlocked(bool toDisk)
         {
-            uint data = _dataBytes > MaxDataBytes ? MaxDataBytes : (uint)_dataBytes;
+            uint data = _dataBytes > _maxDataBytes ? _maxDataBytes : (uint)_dataBytes;
             WriteHeaderUnlocked(data);
             _stream!.Flush(flushToDisk: toDisk);
             _lastHeaderFlushMs = Environment.TickCount64;

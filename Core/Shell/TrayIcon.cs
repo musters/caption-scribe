@@ -23,12 +23,13 @@ namespace CaptionScribe.Core.Shell
         private readonly WinForms.ToolStripMenuItem _playItem;
         private readonly WinForms.ToolStripMenuItem _pauseItem;
         private readonly WinForms.ToolStripMenuItem _stopItem;
+        private readonly WinForms.ToolStripMenuItem _alwaysOnTopItem;
         private readonly Drawing.Icon _activeIcon;
         private readonly Drawing.Icon _inactiveIcon;
         private const int BalloonDurationMs = 3000;
 
         public TrayIcon(Action onOpen, Action onNewScribe, Action onPlay, Action onPause, Action onStop,
-            Action onShowRegion, Action onSetRegion, Action onSettings, Action onExit)
+            Action onShowRegion, Action onSetRegion, Action onToggleAlwaysOnTop, Action onSettings, Action onExit)
         {
             _activeIcon = RenderIcon(active: true);
             _inactiveIcon = RenderIcon(active: false);
@@ -43,6 +44,7 @@ namespace CaptionScribe.Core.Shell
             _playItem = new WinForms.ToolStripMenuItem("Play", null, (_, _) => onPlay());
             _pauseItem = new WinForms.ToolStripMenuItem("Pause", null, (_, _) => onPause());
             _stopItem = new WinForms.ToolStripMenuItem("Stop", null, (_, _) => onStop());
+            _alwaysOnTopItem = new WinForms.ToolStripMenuItem("Always on Top", null, (_, _) => onToggleAlwaysOnTop());
             var showRegionItem = new WinForms.ToolStripMenuItem("Show Capture Region", null, (_, _) => onShowRegion());
             var setRegionItem = new WinForms.ToolStripMenuItem("Set Capture Region…", null, (_, _) => onSetRegion());
             var settingsItem = new WinForms.ToolStripMenuItem("Settings…", null, (_, _) => onSettings());
@@ -56,6 +58,7 @@ namespace CaptionScribe.Core.Shell
             _menu.Items.Add(_stopItem);
             _menu.Items.Add(showRegionItem);
             _menu.Items.Add(setRegionItem);
+            _menu.Items.Add(_alwaysOnTopItem);
             _menu.Items.Add(settingsItem);
             _menu.Items.Add(new WinForms.ToolStripSeparator());
             _menu.Items.Add(exitItem);
@@ -73,6 +76,8 @@ namespace CaptionScribe.Core.Shell
 
         private bool _capturing;
         private bool _busy;
+
+        public void SetAlwaysOnTop(bool enabled) => _alwaysOnTopItem.Checked = enabled;
 
         public void SetActive(bool capturing)
         {
@@ -99,6 +104,7 @@ namespace CaptionScribe.Core.Shell
             _pauseItem.Enabled = live;
             _stopItem.Enabled = live;
             _newScribeItem.Enabled = idle;
+            _alwaysOnTopItem.Enabled = !_busy;
         }
 
         public void ShowBalloon(string message, WinForms.ToolTipIcon icon, string title = "Caption Scribe")

@@ -12,6 +12,19 @@ namespace CaptionScribe.Tests
     public class SettingsViewModelTests
     {
         [Fact]
+        public void AlwaysOnTop_OnlyAppliesOnSave()
+        {
+            var settings = new AppSettings();
+            var vm = New(settings);
+            Assert.True(vm.AlwaysOnTop);
+            vm.AlwaysOnTop = false;
+            Assert.True(vm.SaveCommand.CanExecute(null));
+            Assert.True(New(settings).AlwaysOnTop);
+            vm.SaveCommand.Execute(null);
+            Assert.False(New(settings).AlwaysOnTop);
+        }
+
+        [Fact]
         public void ChangingAField_EnablesSave()
         {
             var vm = New();
@@ -32,6 +45,24 @@ namespace CaptionScribe.Tests
 
             Assert.Equal(250, settings.AutoSavePromptThreshold);
             Assert.True(settings.AutoDeleteOldAutoSaves);
+        }
+
+        [Fact]
+        public void AudioDiskBudgetGb_ValidatesRange_DefaultTen()
+        {
+            var settings = new AppSettings();
+            var vm = New(settings);
+            Assert.Equal("10", vm.AudioDiskBudgetGb);
+            Assert.False(vm.HasErrors);
+
+            vm.AudioDiskBudgetGb = "20";
+            Assert.True(vm.SaveCommand.CanExecute(null));
+            vm.SaveCommand.Execute(null);
+            Assert.Equal(20, settings.AudioDiskBudgetGb);
+
+            vm.AudioDiskBudgetGb = "1001";
+            Assert.True(vm.HasErrors);
+            Assert.False(vm.SaveCommand.CanExecute(null));
         }
 
         [Fact]
@@ -80,6 +111,24 @@ namespace CaptionScribe.Tests
                 Assert.Single(Directory.GetFiles(dir, "scribe-*.txt"));
             }
             finally { Directory.Delete(dir, recursive: true); }
+        }
+
+        [Fact]
+        public void ClearAutoSave_KeepsCurrentTranscriptAndAllPlaybackAndMicParts()
+        {
+            string dir = Directory.CreateTempSubdirectory("ScribeProtect-").FullName;
+            try
+            {
+                string transcript = Path.Combine(dir, "scribe-a.txt");
+                foreach (var suffix in new[] { ".txt", ".wav", "-part2.wav", "-mic.wav", "-mic-part3.wav", "-2.wav" })
+                    File.WriteAllText(Path.Combine(dir, "scribe-a" + suffix), "recorded");
+                var vm = new SettingsViewModel(new AppSettings(), new FakeDialogService(), () => null,
+                    new FakeStartupLaunchService(), NullLog.Instance, transcript) { AutoSaveDir = dir };
+                vm.ClearAutoSaveCommand.Execute(null);
+                Assert.Equal(5, Directory.GetFiles(dir).Length);
+                Assert.False(File.Exists(Path.Combine(dir, "scribe-a-2.wav")));
+            }
+            finally { Directory.Delete(dir, true); }
         }
 
         [Fact]

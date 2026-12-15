@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using CaptionScribe.Core.Logging;
 
 namespace CaptionScribe.Services
@@ -14,6 +15,12 @@ namespace CaptionScribe.Services
         private const int ECommunications = 2;
         private const int ShareModeShared = 0;
         private const uint StreamFlagsLoopback = 0x00020000;
+        private const uint StreamFlagsEventCallback = 0x00040000;
+        private const uint StreamFlagsAutoConvertPcm = 0x80000000;
+        private const uint StreamFlagsSrcDefaultQuality = 0x08000000;
+        private const int ProcessLoopbackRate = 48_000;
+        private const int ProcessLoopbackChannels = 2;
+        private const int ProcessLoopbackBits = 16;
         private const int ActivationTypeProcessLoopback = 1;
         private const int ProcessLoopbackIncludeTree = 0;
         private const ushort VtBlob = 0x41;
@@ -23,7 +30,9 @@ namespace CaptionScribe.Services
         private const int WaveFormatPcm = 1;
         private const int WaveFormatIeeeFloat = 3;
         private const int WaveFormatTagExtensible = 0xFFFE;
-        private const uint BufferFlagSilent = 0x1;
+        internal const uint BufferFlagDataDiscontinuity = 0x1;
+        internal const uint BufferFlagSilent = 0x2;
+        internal const uint BufferFlagTimestampError = 0x4;
         private const uint AudclntSBufferEmpty = 0x08890001;
 
         private static readonly Guid MmDeviceEnumeratorClsid = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
@@ -37,10 +46,12 @@ namespace CaptionScribe.Services
         private readonly IntPtr _mixFormat;
         private readonly int _blockAlign;
         private readonly int _maxPacketBytes;
+        private readonly AutoResetEvent? _eventReady;
         private bool _disposed;
 
         private WasapiLoopbackCapture(IAudioClient client, IAudioCaptureClient capture, IntPtr mixFormat,
-            int sampleRate, int channels, bool isFloat, int bitsPerSample, int blockAlign, int maxPacketBytes)
+            int sampleRate, int channels, bool isFloat, int bitsPerSample, int blockAlign, int maxPacketBytes,
+            AutoResetEvent? eventReady = null)
         {
             _client = client;
             _capture = capture;
@@ -51,6 +62,7 @@ namespace CaptionScribe.Services
             BitsPerSample = bitsPerSample;
             _blockAlign = blockAlign;
             _maxPacketBytes = Math.Max(blockAlign, maxPacketBytes);
+            _eventReady = eventReady;
         }
 
         public int SampleRate { get; }
@@ -62,8 +74,8 @@ namespace CaptionScribe.Services
         public static WasapiLoopbackCapture Open()
             => OpenEndpoint(ERender, EConsole, StreamFlagsLoopback);
 
-        public static ILoopbackCapture OpenMeetingLoopback(uint teamsProcessId)
-            => PreferProcess(teamsProcessId, OpenProcessLoopback, Open);
+        internal static uint ProcessLoopbackFlags => StreamFlagsLoopback | StreamFlagsEventCallback
+            | StreamFlagsAutoConvertPcm | StreamFlagsSrcDefaultQuality;
 
         internal static ILoopbackCapture PreferProcess(uint processId, Func<uint, ILoopbackCapture> openProcess,
             Func<ILoopbackCapture> openDevice)
@@ -102,12 +114,24 @@ namespace CaptionScribe.Services
                 try
                 {
                     Marshal.ThrowExceptionForHR(hr);
-                    if (!handler.Done.Wait(TimeSpan.FromSeconds(5)))
-                        throw new TimeoutException("Process loopback activation timed out.");
-                    Marshal.ThrowExceptionForHR(handler.ActivateHr);
-                    var client = AsAudioClient(handler.Client)
-                        ?? throw new InvalidOperationException("Process loopback did not return IAudioClient.");
-                    return FinishClient(client, streamFlags: 0);
+                    var result = handler.WaitForClient();
+                    var client = AsAudioClient(result);
+                    if (client is null)
+                    {
+                        if (result is not null)
+                            SafeRelease(result);
+                        throw new InvalidOperationException("Process loopback did not return IAudioClient.");
+                    }
+                    try
+                    {
+                        IntPtr format = CreateProcessLoopbackFormat();
+                        return FinishClient(client, ProcessLoopbackFlags, format, eventCallback: true);
+                    }
+                    catch
+                    {
+                        SafeRelease(client);
+                        throw;
+                    }
                 }
                 finally
                 {
@@ -163,17 +187,32 @@ namespace CaptionScribe.Services
         }
 
         private static WasapiLoopbackCapture FinishClient(IAudioClient client, uint streamFlags)
+            => FinishClient(client, streamFlags, IntPtr.Zero, eventCallback: false);
+
+        private static WasapiLoopbackCapture FinishClient(IAudioClient client, uint streamFlags,
+            IntPtr callerFormat, bool eventCallback)
         {
-            IntPtr mixFormat = IntPtr.Zero;
+            IntPtr mixFormat = callerFormat;
             object? captureObject = null;
+            AutoResetEvent? eventReady = null;
             bool started = false;
             try
             {
-                int hr = client.GetMixFormat(out mixFormat);
-                Marshal.ThrowExceptionForHR(hr);
+                int hr;
+                if (mixFormat == IntPtr.Zero)
+                {
+                    hr = client.GetMixFormat(out mixFormat);
+                    Marshal.ThrowExceptionForHR(hr);
+                }
                 ParseMixFormat(mixFormat, out int sampleRate, out int channels, out bool isFloat, out int bits, out int blockAlign);
                 hr = client.Initialize(ShareModeShared, streamFlags, BufferDurationHns, 0, mixFormat, IntPtr.Zero);
                 Marshal.ThrowExceptionForHR(hr);
+                if (eventCallback)
+                {
+                    eventReady = new AutoResetEvent(false);
+                    hr = client.SetEventHandle(eventReady.SafeWaitHandle.DangerousGetHandle());
+                    Marshal.ThrowExceptionForHR(hr);
+                }
                 var captureIid = AudioCaptureClientIid;
                 hr = client.GetService(ref captureIid, out captureObject);
                 Marshal.ThrowExceptionForHR(hr);
@@ -183,10 +222,13 @@ namespace CaptionScribe.Services
                 int packetBytes = blockAlign;
                 if (client.GetBufferSize(out uint bufferFrames) >= 0 && bufferFrames > 0 && blockAlign > 0)
                     packetBytes = (int)Math.Min(int.MaxValue, (long)bufferFrames * blockAlign);
+                else if (eventCallback)
+                    packetBytes = ProcessLoopbackRate * ProcessLoopbackChannels * (ProcessLoopbackBits / 8);
                 var capture = new WasapiLoopbackCapture(client, (IAudioCaptureClient)captureObject, mixFormat,
-                    sampleRate, channels, isFloat, bits, blockAlign, packetBytes);
+                    sampleRate, channels, isFloat, bits, blockAlign, packetBytes, eventReady);
                 mixFormat = IntPtr.Zero;
                 captureObject = null;
+                eventReady = null;
                 started = false;
                 return capture;
             }
@@ -200,7 +242,25 @@ namespace CaptionScribe.Services
                     SafeRelease(captureObject);
                 if (mixFormat != IntPtr.Zero)
                     Marshal.FreeCoTaskMem(mixFormat);
+                eventReady?.Dispose();
             }
+        }
+
+        private static IntPtr CreateProcessLoopbackFormat()
+        {
+            var format = new WaveFormatEx
+            {
+                wFormatTag = WaveFormatPcm,
+                nChannels = ProcessLoopbackChannels,
+                nSamplesPerSec = ProcessLoopbackRate,
+                wBitsPerSample = ProcessLoopbackBits,
+                nBlockAlign = ProcessLoopbackChannels * (ProcessLoopbackBits / 8),
+                nAvgBytesPerSec = ProcessLoopbackRate * ProcessLoopbackChannels * (ProcessLoopbackBits / 8),
+                cbSize = 0,
+            };
+            IntPtr pointer = Marshal.AllocCoTaskMem(Marshal.SizeOf<WaveFormatEx>());
+            Marshal.StructureToPtr(format, pointer, false);
+            return pointer;
         }
 
         private static IAudioClient? AsAudioClient(object? com)
@@ -239,42 +299,50 @@ namespace CaptionScribe.Services
             IActivateAudioInterfaceCompletionHandler completionHandler,
             out IActivateAudioInterfaceAsyncOperation activationOperation);
 
-        public int Read(byte[] buffer, out int frames)
+        public int Read(byte[] buffer, out int frames, out long qpc100ns, out bool discontinuity)
         {
             frames = 0;
+            qpc100ns = -1;
+            discontinuity = false;
             int hr = _capture.GetNextPacketSize(out uint packetFrames);
             if (hr < 0)
                 Marshal.ThrowExceptionForHR(hr);
             if (packetFrames == 0)
                 return 0;
 
-            hr = _capture.GetBuffer(out IntPtr data, out uint got, out uint flags, out _, out _);
+            hr = _capture.GetBuffer(out IntPtr data, out uint got, out uint flags, out _, out ulong qpcPosition);
+            Marshal.ThrowExceptionForHR(hr);
             if ((uint)hr == AudclntSBufferEmpty || got == 0)
             {
-                if (hr >= 0)
+                if (got > 0)
                     _capture.ReleaseBuffer(got);
                 return 0;
             }
-            Marshal.ThrowExceptionForHR(hr);
 
-            int bytes = (int)got * _blockAlign;
-            if (_blockAlign <= 0 || bytes <= 0)
+            try
             {
-                _capture.ReleaseBuffer(got);
-                return 0;
+                int bytes = checked((int)got * _blockAlign);
+                if (_blockAlign <= 0 || bytes > buffer.Length)
+                    throw new InvalidOperationException("Invalid WASAPI packet size.");
+                frames = (int)got;
+                discontinuity = (flags & BufferFlagDataDiscontinuity) != 0;
+                if ((flags & BufferFlagTimestampError) == 0 && qpcPosition <= long.MaxValue)
+                    qpc100ns = (long)qpcPosition;
+                CopyPacket(data, flags, buffer, bytes);
+                return bytes;
             }
-            if (bytes > buffer.Length)
+            finally
             {
-                _capture.ReleaseBuffer(got);
-                throw new InvalidOperationException("Capture buffer is smaller than the WASAPI packet.");
+                Marshal.ThrowExceptionForHR(_capture.ReleaseBuffer(got));
             }
-            frames = bytes / _blockAlign;
-            if ((flags & BufferFlagSilent) != 0)
+        }
+
+        internal static void CopyPacket(IntPtr data, uint flags, byte[] buffer, int bytes)
+        {
+            if ((flags & BufferFlagSilent) != 0 || data == IntPtr.Zero)
                 Array.Clear(buffer, 0, bytes);
-            else if (data != IntPtr.Zero && bytes > 0)
+            else
                 Marshal.Copy(data, buffer, 0, bytes);
-            _capture.ReleaseBuffer(got);
-            return bytes;
         }
 
         public void Dispose()
@@ -283,6 +351,7 @@ namespace CaptionScribe.Services
                 return;
             _disposed = true;
             try { _client.Stop(); } catch { /* already stopped */ }
+            _eventReady?.Dispose();
             if (_mixFormat != IntPtr.Zero)
                 Marshal.FreeCoTaskMem(_mixFormat);
             SafeRelease(_capture);
@@ -340,21 +409,35 @@ namespace CaptionScribe.Services
         [ComVisible(true)]
         private sealed class ActivateHandler : IActivateAudioInterfaceCompletionHandler
         {
-            public readonly ManualResetEventSlim Done = new(false);
-            public int ActivateHr;
-            public object? Client;
+            private static readonly TimeSpan ActivationTimeout = TimeSpan.FromSeconds(5);
+            private readonly TaskCompletionSource<(int Hr, object? Client)> _completion =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public object? WaitForClient()
+            {
+                if (!_completion.Task.Wait(ActivationTimeout) && _completion.TrySetCanceled())
+                    throw new TimeoutException("Process loopback activation timed out.");
+                var (hr, client) = _completion.Task.GetAwaiter().GetResult();
+                if (hr < 0 && client != null)
+                    SafeRelease(client);
+                Marshal.ThrowExceptionForHR(hr);
+                return client;
+            }
 
             public int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation)
             {
+                object? client = null;
+                int hr;
                 try
                 {
-                    activateOperation.GetActivateResult(out ActivateHr, out Client);
+                    int result = activateOperation.GetActivateResult(out hr, out client);
+                    if (result < 0)
+                        hr = result;
                 }
-                catch (Exception)
-                {
-                    ActivateHr = unchecked((int)0x80004005);
-                }
-                Done.Set();
+                catch (Exception ex) { hr = ex.HResult; }
+                // A timeout can win the race with a successful native callback.
+                if (!_completion.TrySetResult((hr, client)) && client != null)
+                    SafeRelease(client);
                 return 0;
             }
         }
@@ -431,27 +514,44 @@ namespace CaptionScribe.Services
     internal sealed class WasapiLoopbackFactory : ILoopbackCaptureFactory
     {
         private readonly Func<uint> _teamsProcessId;
-
         private readonly ILog? _log;
+        private readonly Func<uint, ILoopbackCapture> _openProcess;
+        private readonly Func<ILoopbackCapture> _openDevice;
+        private int _loggedMissingProcess;
 
-        public WasapiLoopbackFactory(Func<uint>? teamsProcessId = null, ILog? log = null)
+        public WasapiLoopbackFactory(Func<uint>? teamsProcessId = null, ILog? log = null,
+            Func<uint, ILoopbackCapture>? openProcess = null, Func<ILoopbackCapture>? openDevice = null)
         {
             _teamsProcessId = teamsProcessId ?? (() => 0);
             _log = log;
+            _openProcess = openProcess ?? WasapiLoopbackCapture.OpenProcessLoopback;
+            _openDevice = openDevice ?? WasapiLoopbackCapture.Open;
         }
 
         public ILoopbackCapture Start()
         {
             uint pid = _teamsProcessId();
-            if (pid != 0)
-            {
-                try { return WasapiLoopbackCapture.OpenProcessLoopback(pid); }
-                catch (Exception ex)
+            return WasapiLoopbackCapture.PreferProcess(pid,
+                processId =>
                 {
-                    _log?.Warning("Teams process loopback failed, using device playback: " + ex.Message);
-                }
-            }
-            return WasapiLoopbackCapture.Open();
+                    try
+                    {
+                        var capture = _openProcess(processId);
+                        _log?.Info($"Meeting audio: Teams process loopback (pid {processId}).");
+                        return capture;
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Warning("Teams process loopback failed, using device playback: " + ex.Message);
+                        throw;
+                    }
+                },
+                () =>
+                {
+                    if (pid == 0 && Interlocked.Exchange(ref _loggedMissingProcess, 1) == 0)
+                        _log?.Info("Meeting audio: Teams window not found; using device playback.");
+                    return _openDevice();
+                });
         }
     }
 
