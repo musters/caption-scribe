@@ -153,10 +153,10 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="Capture Status: " VerticalAlignment="Center" Foreground="#555" />
-                    <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" Foreground="#555" />
-                </StackPanel>
+                <DockPanel VerticalAlignment="Center">
+                    <TextBlock DockPanel.Dock="Left" Text="Capture Status: " VerticalAlignment="Center" Foreground="#555" />
+                    <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#555" />
+                </DockPanel>
                 <ProgressBar Grid.Column="1" Width="56" Height="8" Margin="12,0" Minimum="0" Maximum="1"
                              Value="{Binding AudioLevel, Mode=OneWay}"
                              Visibility="{Binding IsAudioMeterVisible, Converter={StaticResource BoolToVis}}"

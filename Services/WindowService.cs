@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Text;
 using CaptionScribe.Core.Interop;
 using CaptionScribe.Models;
@@ -40,18 +41,26 @@ namespace CaptionScribe.Services
             return best;
         }
 
-        /// <summary>PID of the best-matching Teams window, or 0 if none found.</summary>
+        // Audio must target a Teams process. Title cues are only useful for
+        // ranking windows within that set. Revalidate without the PID cache.
         public uint TryGetTeamsProcessId(string? titleHint)
         {
-            IntPtr hWnd = FindTeamsWindow(titleHint);
-            return hWnd == IntPtr.Zero ? 0 : Win32.GetWindowProcessId(hWnd);
+            uint pid = SelectAudioProcess(Win32.EnumerateTopLevelWindows(), titleHint);
+            return pid != 0 && IsTeamsProcess(Win32.QueryProcessName(pid)) ? pid : 0;
         }
+
+        internal static uint SelectAudioProcess(IEnumerable<WindowInfo> windows, string? titleHint)
+            => windows.Where(w => IsTeamsProcess(w.ProcessName))
+                .MaxBy(w => Score(w, titleHint))?.ProcessId ?? 0;
+
+        private static bool IsTeamsProcess(string? name)
+            => string.Equals(name, "ms-teams", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "teams", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>True when the top-level window shown at the given screen point belongs to Teams.</summary>
         public bool IsTeamsAtPoint(int x, int y)
         {
-            string process = Win32.GetProcessNameAt(x, y).ToLowerInvariant();
-            return process is "ms-teams" or "teams";
+            return IsTeamsProcess(Win32.GetProcessNameAt(x, y));
         }
 
         public string BuildCaptureDiagnostics(string? titleHint, CaptureRegion? region)
@@ -149,8 +158,7 @@ namespace CaptionScribe.Services
         internal static int Score(WindowInfo w, string? titleHint)
         {
             string title = w.Title.ToLowerInvariant();
-            string process = (w.ProcessName ?? string.Empty).ToLowerInvariant();
-            bool teamsProcess = process is "ms-teams" or "teams";
+            bool teamsProcess = IsTeamsProcess(w.ProcessName);
             bool teamsTitle = title.Contains("teams");
 
             if (!teamsProcess && !teamsTitle)

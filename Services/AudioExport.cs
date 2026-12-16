@@ -12,8 +12,41 @@ namespace CaptionScribe.Services
     internal readonly record struct AudioSaveResult(string? Path, string? Warning, bool Partial = false);
 
     /// <summary>Copies or transcodes an autosave WAV to a listening file next to the transcript.</summary>
-    internal static class AudioExport
+    internal sealed class AudioExport : IDisposable
     {
+        private readonly IReadOnlyList<string> _wavPaths;
+        private readonly IReadOnlyList<string> _micWavPaths;
+        private readonly Pcm16Sequence? _loop;
+        private readonly Pcm16Sequence? _mic;
+
+        // TryOpen retains only per-part metadata. Delay copying PCM until the
+        // dialogs succeed, without re-reading growing file lengths at that point.
+        public AudioExport(IReadOnlyList<string> wavPaths, IReadOnlyList<string> micWavPaths,
+            IReadOnlyList<long>? playbackLengths = null, IReadOnlyList<long>? micLengths = null)
+        {
+            _wavPaths = wavPaths;
+            _micWavPaths = micWavPaths;
+            _loop = OpenSource(wavPaths, playbackLengths);
+            _mic = OpenSource(micWavPaths, micLengths);
+        }
+
+        public int MaxOutputParts
+        {
+            get
+            {
+                int count = Math.Max(_wavPaths.Count, _micWavPaths.Count);
+                if (_loop == null || _mic == null) return count;
+                long bytes = MixedFrames(_loop, _mic) * _loop.BlockAlign;
+                return Math.Max(count, (int)((bytes + AudioAutoSave.SegmentBytes - 1) / AudioAutoSave.SegmentBytes));
+            }
+        }
+
+        public void Dispose()
+        {
+            _loop?.Dispose();
+            _mic?.Dispose();
+        }
+
         public static bool HasUsefulWav(string? path)
         {
             if (string.IsNullOrWhiteSpace(path))
@@ -59,14 +92,22 @@ namespace CaptionScribe.Services
             Func<IReadOnlyList<string>, string, bool>? transcode = null, AudioDiskBudget? budget = null,
             Action? sealPausedAudio = null)
         {
-            using var loop = OpenSource(wavPaths);
-            using var mic = OpenSource(micWavPaths);
+            using var export = new AudioExport(wavPaths, micWavPaths);
+            return export.SaveListeningFiles(destBaseWithoutExtension, tempDir, transcode, budget, sealPausedAudio);
+        }
+
+        internal AudioSaveResult SaveListeningFiles(string destBaseWithoutExtension, string? tempDir,
+            Func<IReadOnlyList<string>, string, bool>? transcode = null, AudioDiskBudget? budget = null,
+            Action? sealPausedAudio = null, IReadOnlySet<string>? replacements = null)
+        {
+            var loop = _loop;
+            var mic = _mic;
             if (loop is null && mic is null)
                 return new AudioSaveResult(null, "Audio could not be saved.");
 
-            string? warning = loop is null && wavPaths.Count > 0
+            string? warning = loop is null && _wavPaths.Count > 0
                 ? "Meeting audio could not be included in the saved file."
-                : mic is null && micWavPaths.Count > 0
+                : mic is null && _micWavPaths.Count > 0
                     ? "Microphone audio could not be included in the saved file." : null;
             string prefix = "export-" + Guid.NewGuid().ToString("N") + "-";
             if (budget != null && !budget.TryBeginExport(prefix, TemporaryBytes(loop, mic)))
@@ -75,11 +116,14 @@ namespace CaptionScribe.Services
                 // A later resume starts a fresh part.
                 if (loop == null || mic == null)
                     sealPausedAudio?.Invoke();
-                var paths = loop != null ? wavPaths : micWavPaths;
+                var paths = loop != null ? _wavPaths : _micWavPaths;
                 if ((loop is null || mic is null) && TryOpenPcm16Sequence(paths, FileShare.Read, out var closed))
                 {
                     using (closed)
-                        return SaveSources(paths, destBaseWithoutExtension, transcode, warning);
+                    {
+                        if ((loop ?? mic)!.SameLengths(closed))
+                            return SaveSources(paths, destBaseWithoutExtension, transcode, warning, replacements);
+                    }
                 }
                 return new AudioSaveResult(null,
                     $"Audio not saved: audio disk budget ({budget.LimitBytes / (double)AudioAutoSave.BytesPerGb:0.##} GB) reached.");
@@ -102,7 +146,7 @@ namespace CaptionScribe.Services
                     else
                         warning = "Microphone could not be mixed; saved meeting audio only.";
                 }
-                return SaveSources(sources, destBaseWithoutExtension, transcode, warning);
+                return SaveSources(sources, destBaseWithoutExtension, transcode, warning, replacements);
             }
             finally
             {
@@ -113,8 +157,8 @@ namespace CaptionScribe.Services
             }
         }
 
-        private static Pcm16Sequence? OpenSource(IReadOnlyList<string> paths)
-            => TryOpenPcm16Sequence(paths, FileShare.ReadWrite, out var source) ? source : null;
+        private static Pcm16Sequence? OpenSource(IReadOnlyList<string> paths, IReadOnlyList<long>? lengths)
+            => Pcm16Sequence.TryOpen(paths, FileShare.ReadWrite, out var source, lengths) ? source : null;
 
         private static long TemporaryBytes(Pcm16Sequence? loop, Pcm16Sequence? mic)
         {
@@ -131,7 +175,7 @@ namespace CaptionScribe.Services
                 (mic.TotalDataBytes / mic.BlockAlign * loop.SampleRate + mic.SampleRate - 1) / mic.SampleRate);
 
         private static AudioSaveResult SaveSources(IReadOnlyList<string> sources, string destBaseWithoutExtension,
-            Func<IReadOnlyList<string>, string, bool>? transcode, string? warning)
+            Func<IReadOnlyList<string>, string, bool>? transcode, string? warning, IReadOnlySet<string>? replacements)
         {
             foreach (string extension in new[] { ".mp3", ".m4a" })
             {
@@ -145,7 +189,7 @@ namespace CaptionScribe.Services
                             : MediaEncodingProfile.CreateM4a(AudioEncodingQuality.Auto));
                     if (!saved || !File.Exists(pending) || new FileInfo(pending).Length == 0)
                         continue;
-                    File.Move(pending, destination, overwrite: true);
+                    File.Move(pending, destination, overwrite: replacements?.Contains(destination) == true);
                     return new AudioSaveResult(destination, warning, warning != null);
                 }
                 finally
@@ -154,7 +198,7 @@ namespace CaptionScribe.Services
                 }
             }
 
-            WavPublication.Publish(sources, destBaseWithoutExtension);
+            WavPublication.Publish(sources, destBaseWithoutExtension, replacements);
             bool partial = warning != null;
             if (sources.Count > 1)
                 warning = (warning + " Audio was saved as numbered WAV parts because no single-file encoder was available.").Trim();

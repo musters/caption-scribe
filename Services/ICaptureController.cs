@@ -4,6 +4,8 @@ using CaptionScribe.Models;
 
 namespace CaptionScribe.Services
 {
+    public enum PlaybackSource { None, Teams, DefaultDevice }
+
     /// <summary>
     /// The capture controller as its view-model consumes it. Abstracting it lets the view-model be
     /// unit-tested without the real screen/OCR capture pipeline.
@@ -16,6 +18,8 @@ namespace CaptionScribe.Services
         bool IsRunning { get; }
         bool HasRecordedAudio { get; }
         bool IsAudioCapturing { get; }
+        PlaybackSource Playback { get; }
+        bool IsMicCapturing { get; }
         bool AudioFailed { get; }
         AudioStopReason AudioStopReason { get; }
         bool AudioBudgetNearLimit { get; }
@@ -26,7 +30,7 @@ namespace CaptionScribe.Services
 
         void Start();
         void Stop();
-        void ClearTranscript();
+        bool ClearTranscript(Action? resetParticipants = null);
         void UpdateRegion(CaptureRegion region);
         void ApplySettings();
 
@@ -34,8 +38,7 @@ namespace CaptionScribe.Services
         string GetTranscriptTailText(int maxLines);
         IReadOnlyList<TimedLine> GetTimedTranscript();
         IReadOnlyList<TimedLine> GetTimedTail(int maxLines);
-        TranscriptSnapshot GetExportSnapshot();
-        void FlushAudioForExport();
+        TranscriptSnapshot GetExportSnapshot(IParticipantCollector? participants = null);
         string GetCaptureDiagnostics();
     }
 }

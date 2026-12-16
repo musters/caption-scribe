@@ -5,8 +5,70 @@ using Xunit;
 
 namespace CaptionScribe.Tests
 {
+    // The long-mix test measures process-wide allocations, including other test classes.
+    [CollectionDefinition(nameof(AudioExportTests), DisableParallelization = true)]
+    public sealed class AudioExportCollection { }
+
+    [Collection(nameof(AudioExportTests))]
     public class AudioExportTests
     {
+        [Fact]
+        public void Export_RejectsTruncatedRecordedPartAndSkipsEmptySealedPart()
+        {
+            var dir = Directory.CreateTempSubdirectory();
+            try
+            {
+                using var segments = new WavSegmentWriter(8000, 1, PcmWavWriter.MaxDataBytes, 400);
+                string path = Path.Combine(dir.FullName, "scribe-20261020-143000.wav");
+                segments.Open(path, null);
+                segments.Seal();
+                Assert.Empty(segments.Snapshot().Paths);
+                segments.Open(path, null);
+                segments.Write(new byte[160], null);
+                segments.Seal();
+                var frozen = segments.Snapshot();
+                using (var file = File.OpenWrite(Assert.Single(frozen.Paths)))
+                    file.SetLength(PcmWavWriter.HeaderSize + 80);
+                using var audio = new AudioExport(frozen.Paths, Array.Empty<string>(), frozen.DataBytes);
+                var result = audio.SaveListeningFiles(Path.Combine(dir.FullName, "saved"), dir.FullName, (_, _) => false);
+                Assert.Null(result.Path);
+                Assert.NotNull(result.Warning);
+            }
+            finally { dir.Delete(true); }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void LiveExport_UsesOriginalLengthEvenAfterRollover(bool tightBudget)
+        {
+            var dir = Directory.CreateTempSubdirectory();
+            try
+            {
+                using var segments = new WavSegmentWriter(8000, 1, PcmWavWriter.MaxDataBytes, 400);
+                Assert.True(segments.Open(Path.Combine(dir.FullName, "scribe-20261020-143000.wav"), null));
+                segments.Write(new byte[160], null);
+                var frozen = segments.Snapshot();
+                segments.Write(new byte[200], null);
+                segments.Write(new byte[200], null);
+                Assert.Equal(2, segments.Paths().Length);
+                using var audio = new AudioExport(frozen.Paths, Array.Empty<string>(), frozen.DataBytes);
+                using var budget = new AudioDiskBudget(() => dir.FullName, tightBudget ? 1 : 10000,
+                    Core.Logging.NullLog.Instance);
+                var result = audio.SaveListeningFiles(Path.Combine(dir.FullName, "saved"), dir.FullName,
+                    (_, _) => false, budget);
+                if (tightBudget)
+                {
+                    Assert.Null(result.Path);
+                    Assert.Contains("budget", result.Warning);
+                }
+                else
+                    Assert.Equal(PcmWavWriter.HeaderSize + 160, new FileInfo(result.Path!).Length);
+                Assert.Equal(AudioStopReason.None, segments.Write(new byte[40], null));
+            }
+            finally { dir.Delete(true); }
+        }
+
         [Fact]
         public void HasUsefulWav_FalseForMissingOrHeaderOnly()
         {

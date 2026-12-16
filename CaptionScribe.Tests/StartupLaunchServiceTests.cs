@@ -61,6 +61,33 @@ namespace CaptionScribe.Tests
             => new(_store, () => exe ?? _exe);
 
         [Fact]
+        public void StaleOrIncompleteCommand_IsOffUntilReenabled()
+        {
+            string moved = Path.Combine(Path.GetDirectoryName(_exe)!, "moved.exe");
+            _store.RunCommand = $"\"{moved}\" --startup";
+            Assert.False(New().IsEnabled());
+            _store.RunCommand = $"\"{_exe}\"";
+            Assert.False(New().IsEnabled());
+            New().SetEnabled(true);
+            Assert.True(New().IsEnabled());
+            Assert.Equal($"\"{_exe}\" --startup", _store.RunCommand);
+            File.Delete(_exe);
+            Assert.False(New().IsEnabled());
+        }
+
+        [Fact]
+        public void Repair_WhenApprovalFails_PreservesPreviousCommandAndWindowsDisablement()
+        {
+            const string original = "old.exe --startup";
+            _store.RunCommand = original;
+            _store.Approved = new byte[] { 3 };
+            _store.ThrowOnSetApproved = true;
+            Assert.Throws<InvalidOperationException>(() => New().SetEnabled(true));
+            Assert.Equal(original, _store.RunCommand);
+            Assert.Equal(3, _store.Approved[0]);
+        }
+
+        [Fact]
         public void SetEnabledFalse_DeletesRunAndApproved()
         {
             New().SetEnabled(true);

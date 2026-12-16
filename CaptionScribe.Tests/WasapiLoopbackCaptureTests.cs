@@ -41,6 +41,7 @@ namespace CaptionScribe.Tests
             var capture = factory.Start();
 
             Assert.Equal(42u, ((Marker)capture).Pid);
+            Assert.Equal(PlaybackSource.Teams, factory.Source);
             Assert.Contains(log.Infos, message => message.Contains("pid 42", StringComparison.Ordinal));
         }
 
@@ -54,6 +55,7 @@ namespace CaptionScribe.Tests
             factory.Start();
             factory.Start();
 
+            Assert.Equal(PlaybackSource.DefaultDevice, factory.Source);
             Assert.Single(log.Infos);
             Assert.Contains("Teams window not found", log.Infos[0], StringComparison.Ordinal);
         }
@@ -68,6 +70,7 @@ namespace CaptionScribe.Tests
             var capture = factory.Start();
 
             Assert.Equal(0u, ((Marker)capture).Pid);
+            Assert.Equal(PlaybackSource.DefaultDevice, factory.Source);
             Assert.Contains(log.Warnings, message => message.Contains("activation failed", StringComparison.Ordinal));
         }
 

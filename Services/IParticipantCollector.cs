@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using CaptionScribe.Models;
+
 namespace CaptionScribe.Services
 {
     /// <summary>Collects meeting participants (name + avatar) and writes a participants image on demand.</summary>
@@ -7,6 +10,7 @@ namespace CaptionScribe.Services
         void Start();
         void Stop();
         void Reset();
-        void WriteImage(string path, string title);
+        IReadOnlyList<Participant> Snapshot();
+        void WriteImage(string path, string title, IReadOnlyList<Participant> people, bool overwrite);
     }
 }

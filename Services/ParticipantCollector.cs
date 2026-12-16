@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Drawing;
+using CaptionScribe.Models;
 
 namespace CaptionScribe.Services
 {
@@ -26,6 +27,9 @@ namespace CaptionScribe.Services
 
         public void OnFrame(Bitmap frame, IReadOnlyList<RecognizedLine> lines) => _roster.Observe(frame, lines);
 
-        public void WriteImage(string path, string title) => _writer.Write(path, title, _roster.Snapshot());
+        public IReadOnlyList<Participant> Snapshot() => _roster.Snapshot();
+
+        public void WriteImage(string path, string title, IReadOnlyList<Participant> people, bool overwrite)
+            => ExportDestination.Publish(path, overwrite, pending => _writer.Write(pending, title, people));
     }
 }

@@ -78,7 +78,7 @@ namespace CaptionScribe.Tests
             var path = Path.Combine(Path.GetTempPath(), $"cs-pc-{Guid.NewGuid():N}.png");
             try
             {
-                pc.WriteImage(path, "Test \u2014 2026-08-26 \u2014 10:00\n1 participants");
+                pc.WriteImage(path, "Test \u2014 2026-08-26 \u2014 10:00\n1 participants", pc.Snapshot(), false);
 
                 Assert.True(File.Exists(path));
                 using var img = Image.FromFile(path);

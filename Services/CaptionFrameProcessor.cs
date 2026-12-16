@@ -15,7 +15,6 @@ namespace CaptionScribe.Services
     internal sealed class CaptionFrameProcessor : IDisposable
     {
         private static readonly TimeSpan ParticipantSampleInterval = TimeSpan.FromSeconds(4);
-        private const double UnityScaleEpsilon = 1.0001;
 
         private readonly ScreenCaptureService _capture;
         private readonly OcrService _ocr = new();
@@ -49,35 +48,57 @@ namespace CaptionScribe.Services
         public string GetTailText(int maxLines) => _aggregator.GetTailText(maxLines);
         public IReadOnlyList<TimedLine> GetTimedLines() => _aggregator.GetTimedLines();
         public IReadOnlyList<TimedLine> GetTimedTail(int maxLines) => _aggregator.GetTimedTail(maxLines);
-        public (IReadOnlyList<TimedLine> Timed, string Plain) GetExportSnapshot() => _aggregator.GetExportSnapshot();
-
-        public void Clear()
+        public (IReadOnlyList<TimedLine> Timed, string Plain, T Attachments) GetExportSnapshot<T>(
+            Func<T> captureAttachments)
         {
             lock (_gate)
             {
-                _epoch++;
-                _lastOcrTexts = null;
-                _aggregator.Clear();
+                var attachments = captureAttachments();
+                var (timed, plain) = _aggregator.GetExportSnapshot();
+                return (timed, plain, attachments);
             }
-            TranscriptUpdated?.Invoke(this, EventArgs.Empty);
         }
 
-        public async Task RecognizeAsync(Bitmap raw, CaptureSettings s, CancellationToken token)
+        public int Epoch => Volatile.Read(ref _epoch);
+
+        public bool TryClear(AutosaveScheduler autosave, Action? resetParticipants)
         {
+            lock (_gate)
+            {
+                if (!autosave.TryFinalizeAndRoll(() =>
+                {
+                    _lastOcrTexts = null;
+                    _aggregator.Clear();
+                    resetParticipants?.Invoke();
+                    ResetParticipantClock();
+                    Interlocked.Increment(ref _epoch);
+                }))
+                    return false;
+            }
+            TranscriptUpdated?.Invoke(this, EventArgs.Empty);
+            return true;
+        }
+
+        public async Task RecognizeAsync(Bitmap raw, CaptureSettings s, int epoch, CancellationToken token)
+        {
+            if (epoch != Epoch) return;
             int scale = Math.Max(1, s.UpscaleFactor);
-            long rawPixels = (long)raw.Width * raw.Height;
-            bool overCap = rawPixels * scale * scale > ScreenCaptureService.MaxProcessedPixels;
-            Bitmap ocrImage = (scale > 1 || s.EnhanceForOcr || overCap)
+            ScreenCaptureService.ClampProcessedSize(raw.Width, raw.Height, scale, out int width, out int height);
+            Bitmap ocrImage = (width != raw.Width || height != raw.Height || s.EnhanceForOcr)
                 ? _capture.Process(raw, scale, s.EnhanceForOcr)
                 : raw;
             if (!ReferenceEquals(ocrImage, raw) && !_capture.HasMeaningfulProcessedChange(ocrImage))
                 return;
 
-            int epoch = Volatile.Read(ref _epoch);
             var layout = await _ocr.RecognizeLayoutAsync(ocrImage,
                 includeBoxes: _frameObserver is { WantsFrames: true }, token);
-            token.ThrowIfCancellationRequested();
+            ApplyLayout(raw, layout, epoch, (double)ocrImage.Width / raw.Width,
+                (double)ocrImage.Height / raw.Height, token);
+        }
 
+        internal void ApplyLayout(Bitmap raw, IReadOnlyList<RecognizedLine> layout, int epoch,
+            double scaleX, double scaleY, CancellationToken token)
+        {
             List<string>? texts = null;
             if (layout.Count > 0)
             {
@@ -86,9 +107,9 @@ namespace CaptionScribe.Services
                     texts.Add(line.Text);
             }
 
-            double layoutScale = (double)ocrImage.Width / Math.Max(1, raw.Width);
             lock (_gate)
             {
+                token.ThrowIfCancellationRequested();
                 if (epoch != _epoch)
                     return;
                 if (_log.IsDebugEnabled)
@@ -99,7 +120,7 @@ namespace CaptionScribe.Services
                     _aggregator.AddSnapshot(texts);
                     TranscriptUpdated?.Invoke(this, EventArgs.Empty);
                 }
-                NotifyParticipants(raw, layout, layoutScale, token);
+                NotifyParticipants(raw, layout, scaleX, scaleY, token);
             }
         }
 
@@ -117,15 +138,15 @@ namespace CaptionScribe.Services
             return true;
         }
 
-        internal static IReadOnlyList<RecognizedLine> ScaleLayout(IReadOnlyList<RecognizedLine> layout, double scale)
+        internal static IReadOnlyList<RecognizedLine> ScaleLayout(IReadOnlyList<RecognizedLine> layout, double scaleX, double scaleY)
         {
             var scaled = new List<RecognizedLine>(layout.Count);
             foreach (var line in layout)
-                scaled.Add(new RecognizedLine(line.Text, line.X / scale, line.Y / scale, line.Width / scale, line.Height / scale));
+                scaled.Add(new RecognizedLine(line.Text, line.X / scaleX, line.Y / scaleY, line.Width / scaleX, line.Height / scaleY));
             return scaled;
         }
 
-        private void NotifyParticipants(Bitmap raw, IReadOnlyList<RecognizedLine> layout, double scale,
+        private void NotifyParticipants(Bitmap raw, IReadOnlyList<RecognizedLine> layout, double scaleX, double scaleY,
             CancellationToken token)
         {
             if (_frameObserver is not { WantsFrames: true })
@@ -136,7 +157,7 @@ namespace CaptionScribe.Services
                 return;
             token.ThrowIfCancellationRequested();
             _lastParticipantSampleUtc = now;
-            _frameObserver.OnFrame(raw, scale <= UnityScaleEpsilon ? layout : ScaleLayout(layout, scale));
+            _frameObserver.OnFrame(raw, scaleX == 1 && scaleY == 1 ? layout : ScaleLayout(layout, scaleX, scaleY));
         }
     }
 }

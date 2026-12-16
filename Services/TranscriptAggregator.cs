@@ -29,6 +29,7 @@ namespace CaptionScribe.Services
         // Short lines repeat too naturally to dedup safely; only check lines with at least this many words.
         private const int MinDedupWordCount = 3;
         private const int MaxSnapshotLines = 32;
+        internal const int RevisionWindow = MaxSnapshotLines + OverlapSearchSlack;
         private const int MaxLcsCells = 1200;
 
         public TranscriptAggregator(double similarityThreshold)

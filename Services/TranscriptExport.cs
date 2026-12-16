@@ -26,6 +26,9 @@ namespace CaptionScribe.Services
             MicWavPaths = micWavPaths;
         }
 
+        public IReadOnlyList<Participant> Participants { get; init; } = Array.Empty<Participant>();
+        internal long[]? PlaybackLengths { get; init; }
+        internal long[]? MicLengths { get; init; }
         internal Action? SealPausedAudio { get; init; }
         internal AudioDiskBudget? AudioBudget { get; init; }
         public IReadOnlyList<TimedLine> Timed { get; }

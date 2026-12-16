@@ -36,6 +36,7 @@ namespace CaptionScribe.ViewModels
         private string _busyMessage = "";
         private Task _busyWork = Task.CompletedTask;
         private long _lastUiRefreshMs;
+        private DispatcherTimer? _deferredRefresh;
         private DispatcherTimer? _meterTimer;
         private float _audioLevel;
 
@@ -249,11 +250,7 @@ namespace CaptionScribe.ViewModels
             if (!HasContent)
                 return;
             if ((await _export.SaveAsync()).Complete && !_controller.IsRunning)
-            {
-                _controller.ClearTranscript();
-                _participants.Reset();
-                Refresh();
-            }
+                await ResetTranscriptAsync();
         }
 
         private void NewScribe()
@@ -278,10 +275,28 @@ namespace CaptionScribe.ViewModels
 
         private void ResetTranscript(bool confirmed)
         {
-            if (!confirmed)
-                return;
-            _controller.ClearTranscript();
-            _participants.Reset();
+            if (confirmed)
+                _busyWork = ResetTranscriptAsync();
+        }
+
+        private async Task ResetTranscriptAsync()
+        {
+            SetBusy(true, "Finishing autosave…");
+            try
+            {
+                if (!await Task.Run(() => _controller.ClearTranscript(_participants.Reset)))
+                    _dialogs.Info("Autosave failed",
+                        "The current scribe was kept. Check the autosave folder and available space, then try again.");
+            }
+            catch (Exception ex)
+            {
+                _dialogs.Info("Could not start a new scribe", ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+                Refresh();
+            }
         }
 
         private void Copy()
@@ -384,7 +399,11 @@ namespace CaptionScribe.ViewModels
         // ---- refresh ----
         private void OnTranscriptUpdated(object? sender, EventArgs e) => RefreshOnUi();
 
-        private void OnCaptureStateChanged(object? sender, EventArgs e) => RefreshOnUi();
+        private void OnCaptureStateChanged(object? sender, EventArgs e)
+        {
+            if (!_dispatcher.HasShutdownStarted)
+                _dispatcher.InvokeAsync(Refresh);
+        }
 
         // Marshal off the capture thread; skip during shutdown. Coalesce bursts onto one UI pass.
         private void RefreshOnUi()
@@ -399,9 +418,21 @@ namespace CaptionScribe.ViewModels
                 if (_controller.IsRunning)
                 {
                     long now = Environment.TickCount64;
-                    if (now - _lastUiRefreshMs < MinUiRefreshMs)
+                    long remaining = MinUiRefreshMs - (now - _lastUiRefreshMs);
+                    if (remaining > 0)
+                    {
+                        if (_deferredRefresh == null)
+                        {
+                            _deferredRefresh = new DispatcherTimer();
+                            _deferredRefresh.Tick += (_, _) => Refresh();
+                        }
+                        if (!_deferredRefresh.IsEnabled)
+                        {
+                            _deferredRefresh.Interval = TimeSpan.FromMilliseconds(remaining);
+                            _deferredRefresh.Start();
+                        }
                         return;
-                    _lastUiRefreshMs = now;
+                    }
                 }
                 Refresh();
             });
@@ -409,8 +440,10 @@ namespace CaptionScribe.ViewModels
 
         private void Refresh()
         {
+            _deferredRefresh?.Stop();
             if (_isBusy)
                 return;
+            _lastUiRefreshMs = Environment.TickCount64;
             TranscriptText = BuildDisplayText();
             StatusText = BuildStatusText();
             RegionText = _settings.Region is CaptureRegion r
@@ -450,9 +483,20 @@ namespace CaptionScribe.ViewModels
             if (_settings.EnableCaptureAudio && _controller.AudioStopReason == AudioStopReason.Budget)
                 return $"Capturing… Audio stopped: audio disk budget ({_settings.AudioDiskBudgetGb} GB) reached.";
             if (_controller.IsAudioCapturing)
+            {
+                string source = _controller.Playback switch
+                {
+                    PlaybackSource.Teams => "Teams",
+                    PlaybackSource.DefaultDevice => "default playback device",
+                    _ => ""
+                };
+                if (_controller.IsMicCapturing)
+                    source = source.Length == 0 ? "microphone only" : source + " + mic";
+                string detail = source.Length == 0 ? "" : $" ({source})";
                 return _controller.AudioBudgetNearLimit
-                    ? "Capturing captions and audio… Audio disk budget almost full."
-                    : "Capturing captions and audio… Press Spacebar to Pause.";
+                    ? $"Capturing captions and audio{detail}… Audio disk budget almost full."
+                    : $"Capturing captions and audio{detail}… Press Spacebar to Pause.";
+            }
             if (_settings.EnableCaptureAudio && _controller.AudioFailed)
                 return "Capturing… Audio unavailable.";
             return "Capturing… Press Spacebar to Pause.";
@@ -479,7 +523,8 @@ namespace CaptionScribe.ViewModels
 
         private void OnMeterTick(object? sender, EventArgs e)
         {
-            if (!_isBusy && _lastHasContent != HasContent)
+            if (_isBusy) return;
+            if (_lastHasContent != HasContent)
                 Refresh();
             bool live = _controller.IsRunning && _controller.IsAudioCapturing;
             float level = live ? _controller.AudioLevel : 0;

@@ -4,6 +4,8 @@ using System.IO;
 
 namespace CaptionScribe.Services
 {
+    internal readonly record struct AudioTrackSnapshot(string[] Paths, long[] DataBytes);
+
     // Access is serialized by the owning audio session.
     internal sealed class WavSegmentWriter : IDisposable
     {
@@ -12,9 +14,26 @@ namespace CaptionScribe.Services
         private readonly uint _maxDataBytes;
         private readonly long _partLimit;
         private readonly List<string> _paths = new();
+        private readonly List<long> _sealedLengths = new();
         public PcmWavWriter? Current { get; private set; }
         public string[] Paths() => _paths.ToArray();
         public string? First => _paths.Count == 0 ? null : _paths[0];
+
+        // The capture pump owns the exact PCM boundaries. No file I/O is
+        // needed to freeze them, even during a rollover or a long meeting.
+        public AudioTrackSnapshot Snapshot()
+        {
+            var paths = new List<string>(_paths.Count);
+            var lengths = new List<long>(_paths.Count);
+            for (int i = 0; i < _paths.Count; i++)
+            {
+                long length = i < _sealedLengths.Count ? _sealedLengths[i] : Current!.DataBytes;
+                if (length == 0) continue;
+                paths.Add(_paths[i]);
+                lengths.Add(length);
+            }
+            return new AudioTrackSnapshot(paths.ToArray(), lengths.ToArray());
+        }
 
         public WavSegmentWriter(int rate, int channels, uint maxDataBytes, long partLimit)
         {
@@ -53,6 +72,7 @@ namespace CaptionScribe.Services
                 {
                     var previous = Current;
                     Current = null;
+                    _sealedLengths.Add(previous.DataBytes);
                     previous.CloseForRollover();
                     OpenNext(_paths[0]);
                 }
@@ -65,13 +85,21 @@ namespace CaptionScribe.Services
         {
             var writer = Current;
             Current = null;
-            writer?.Dispose();
+            if (writer != null)
+            {
+                _sealedLengths.Add(writer.DataBytes);
+                writer.Dispose();
+            }
         }
 
         public void Reset()
         {
-            _paths.Clear();
-            Seal();
+            try { Seal(); }
+            finally
+            {
+                _paths.Clear();
+                _sealedLengths.Clear();
+            }
         }
 
         public void Dispose() => Seal();

@@ -15,7 +15,10 @@ namespace CaptionScribe.Tests
             try
             {
                 writer.Write(path, "line one\nline two");
+                Assert.ThrowsAny<IOException>(() => writer.Write(path, "unexpected"));
                 Assert.Equal("line one\nline two", File.ReadAllText(path));
+                writer.Write(path, "approved", overwrite: true);
+                Assert.Equal("approved", File.ReadAllText(path));
             }
             finally
             {

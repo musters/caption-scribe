@@ -11,6 +11,17 @@ namespace CaptionScribe.Tests
             => new(IntPtr.Zero, title, process, 0, false);
 
         [Fact]
+        public void AudioSelection_RejectsTitleOnlyMatchesAndRanksTeamsClients()
+        {
+            var browser = Win("My Teams meeting notes", "chrome") with { ProcessId = 1 };
+            var chat = Win("Chat", "Teams") with { ProcessId = 2 };
+            var meeting = Win("Project meeting", "MS-TEAMS") with { ProcessId = 3 };
+            Assert.Equal(0u, WindowService.SelectAudioProcess(new[] { browser }, "notes"));
+            Assert.Equal(2u, WindowService.SelectAudioProcess(new[] { browser, chat }, "notes"));
+            Assert.Equal(3u, WindowService.SelectAudioProcess(new[] { browser, chat, meeting }, null));
+        }
+
+        [Fact]
         public void NonTeamsWindow_ScoresZero()
         {
             Assert.Equal(0, WindowService.Score(Win("Notepad", "notepad"), null));

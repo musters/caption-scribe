@@ -12,10 +12,35 @@ namespace CaptionScribe.Tests
 
         public AudioAutoSaveTests() => Directory.CreateDirectory(_dir);
 
+        [Theory]
+        [InlineData("scribe-interview.wav")]
+        [InlineData("scribe-20260230-000000.wav")]
+        [InlineData("scribe-20261020-143001-part1.wav")]
+        [InlineData("scribe-20261020-143001-notes.txt")]
+        [InlineData("export-personal.tmp.wav")]
+        public void Cleanup_IgnoresUnrelatedFilesEvenWithMatchingPrefix(string name)
+        {
+            string path = Path.Combine(_dir, name);
+            File.WriteAllText(path, "keep");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-40));
+            Assert.Equal(default, AutosaveMaintenance.Run(_dir, true));
+            Assert.Equal(0, AudioAutoSave.ClearDirectory(_dir));
+            Assert.Equal(0, TranscriptAutoSaver.ClearDirectory(_dir));
+            Assert.Equal(0, AudioAutoSave.DeleteStaleExportTemps(_dir));
+            Assert.Equal("keep", File.ReadAllText(path));
+        }
+
+        [Fact]
+        public void Maintenance_RecognizesRolloverAndExportNames()
+        {
+            Assert.Equal(AutosaveKind.Audio, AutosaveFiles.Classify("scribe-20261020-143001-12-mic-part10.wav"));
+            Assert.Equal(AutosaveKind.ExportTemp, AutosaveFiles.Classify($"export-{Guid.NewGuid():N}-{Guid.NewGuid():N}-part2.tmp.wav"));
+        }
+
         [Fact]
         public void Maintenance_AppliesRetentionRepairsAndCountsInOnePass()
         {
-            string path = Path.Combine(_dir, "scribe-a.wav");
+            string path = Path.Combine(_dir, "scribe-20261020-143006.wav");
             using (var writer = new PcmWavWriter(path, 8000, 1))
                 writer.Write(new byte[100]);
             using (var stream = File.OpenWrite(path))
@@ -23,10 +48,10 @@ namespace CaptionScribe.Tests
                 stream.Position = 40;
                 stream.Write(new byte[4]);
             }
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-a.txt"), new byte[20]);
-            File.WriteAllBytes(Path.Combine(_dir, "export-a.tmp.wav"), new byte[10]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143006.txt"), new byte[20]);
+            File.WriteAllBytes(Path.Combine(_dir, "export-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmp.wav"), new byte[10]);
             File.WriteAllBytes(Path.Combine(_dir, "unrelated.wav"), new byte[10]);
-            foreach (var name in new[] { "scribe-old.wav", "scribe-old.txt", "export-old.tmp.wav" })
+            foreach (var name in new[] { "scribe-20261020-143001.wav", "scribe-20261020-143001.txt", "export-cccccccccccccccccccccccccccccccc.tmp.wav" })
             {
                 string file = Path.Combine(_dir, name);
                 File.WriteAllBytes(file, new byte[5]);
@@ -46,7 +71,8 @@ namespace CaptionScribe.Tests
             string dest = Path.Combine(_dir, "meeting");
             File.WriteAllText(dest + ".wav", "original");
             using var locked = File.Create(dest + "-part2.wav");
-            Assert.ThrowsAny<IOException>(() => WavPublication.Publish(sources, dest));
+            Assert.ThrowsAny<IOException>(() => WavPublication.Publish(sources, dest,
+                new System.Collections.Generic.HashSet<string> { dest + ".wav", dest + "-part2.wav" }));
             Assert.Equal("original", File.ReadAllText(dest + ".wav"));
             Assert.Equal(4, Directory.GetFiles(_dir).Length);
         }
@@ -57,7 +83,7 @@ namespace CaptionScribe.Tests
             string[] paths = new string[50];
             for (int i = 0; i < paths.Length; i++)
             {
-                paths[i] = Path.Combine(_dir, $"scribe-x-part{i + 1}.wav");
+                paths[i] = Path.Combine(_dir, $"scribe-20261020-143007-part{i + 1}.wav");
                 using var writer = new PcmWavWriter(paths[i], 8000, 1);
                 writer.Write(new byte[] { (byte)i, 0 });
             }
@@ -90,8 +116,8 @@ namespace CaptionScribe.Tests
         [Fact]
         public void WavPathForTranscript_UsesSameStem()
         {
-            Assert.Equal(@"C:\a\scribe-1.wav", AudioAutoSave.WavPathForTranscript(@"C:\a\scribe-1.txt"));
-            Assert.Equal(@"C:\a\scribe-1-mic.wav", AudioAutoSave.MicWavPathForTranscript(@"C:\a\scribe-1.txt"));
+            Assert.Equal(@"C:\a\scribe-20261020-143004.wav", AudioAutoSave.WavPathForTranscript(@"C:\a\scribe-20261020-143004.txt"));
+            Assert.Equal(@"C:\a\scribe-20261020-143004-mic.wav", AudioAutoSave.MicWavPathForTranscript(@"C:\a\scribe-20261020-143004.txt"));
         }
 
         [Fact]
@@ -155,8 +181,8 @@ namespace CaptionScribe.Tests
         [Fact]
         public void ClearDirectory_DeletesScribeWav_KeepsOthers()
         {
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1.wav"), new byte[8]);
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1-mic.wav"), new byte[8]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004.wav"), new byte[8]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004-mic.wav"), new byte[8]);
             File.WriteAllText(Path.Combine(_dir, "notes.wav"), "keep");
 
             int removed = AudioAutoSave.ClearDirectory(_dir);
@@ -168,7 +194,7 @@ namespace CaptionScribe.Tests
         [Fact]
         public void CountFiles_CountsOnlyScribeWav()
         {
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1.wav"), new byte[4]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004.wav"), new byte[4]);
             File.WriteAllText(Path.Combine(_dir, "notes.wav"), "x");
             Assert.Equal(1, AudioAutoSave.CountFiles(_dir));
         }
@@ -176,8 +202,8 @@ namespace CaptionScribe.Tests
         [Fact]
         public void TotalBytes_CountsOnlyScribeWav()
         {
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1.wav"), new byte[4]);
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1-mic.wav"), new byte[3]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004.wav"), new byte[4]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004-mic.wav"), new byte[3]);
             File.WriteAllText(Path.Combine(_dir, "notes.wav"), "unrelated");
             Assert.Equal(7, AudioAutoSave.TotalBytes(_dir));
         }
@@ -185,8 +211,8 @@ namespace CaptionScribe.Tests
         [Fact]
         public void DeleteOlderThan_RemovesOld_KeepsRecent()
         {
-            var old = Path.Combine(_dir, "scribe-old.wav");
-            var recent = Path.Combine(_dir, "scribe-new.wav");
+            var old = Path.Combine(_dir, "scribe-20261020-143001.wav");
+            var recent = Path.Combine(_dir, "scribe-20261020-143002.wav");
             File.WriteAllBytes(old, new byte[4]);
             File.WriteAllBytes(recent, new byte[4]);
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-8));
@@ -201,9 +227,9 @@ namespace CaptionScribe.Tests
         [Fact]
         public void DeleteStaleExportTemps_RemovesOnlyOldExportTemps()
         {
-            string stale = Path.Combine(_dir, "export-old.tmp.wav");
-            string recent = Path.Combine(_dir, "export-new.tmp.wav");
-            string autosave = Path.Combine(_dir, "scribe-1.wav");
+            string stale = Path.Combine(_dir, "export-cccccccccccccccccccccccccccccccc.tmp.wav");
+            string recent = Path.Combine(_dir, "export-dddddddddddddddddddddddddddddddd.tmp.wav");
+            string autosave = Path.Combine(_dir, "scribe-20261020-143004.wav");
             File.WriteAllBytes(stale, new byte[4]);
             File.WriteAllBytes(recent, new byte[4]);
             File.WriteAllBytes(autosave, new byte[4]);
@@ -220,7 +246,7 @@ namespace CaptionScribe.Tests
         [Fact]
         public void RepairHeaders_RepairsMatchingFiles()
         {
-            string path = Path.Combine(_dir, "scribe-fix.wav");
+            string path = Path.Combine(_dir, "scribe-20261020-143003.wav");
             using (var writer = new PcmWavWriter(path, 8000, 1))
                 writer.Write(new byte[60]);
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite))

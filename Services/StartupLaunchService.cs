@@ -33,7 +33,10 @@ namespace CaptionScribe.Services
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(_store.GetRunCommand()))
+                string? command = _store.GetRunCommand()?.Trim();
+                string? exe = _exePath();
+                if (string.IsNullOrEmpty(exe) || !File.Exists(exe)
+                    || !string.Equals(command, RunCommand(exe), StringComparison.OrdinalIgnoreCase))
                     return false;
                 byte[]? approved = _store.GetApproved();
                 if (approved is null || approved.Length == 0)
@@ -57,8 +60,10 @@ namespace CaptionScribe.Services
                 return processPath;
 
             string fallback = Path.Combine(AppContext.BaseDirectory, "CaptionScribe.exe");
-            return File.Exists(fallback) ? fallback : processPath;
+            return File.Exists(fallback) ? fallback : null;
         }
+
+        private static string RunCommand(string exe) => $"\"{exe}\" {StartupArgument}";
 
         public void SetEnabled(bool enabled)
         {
@@ -74,14 +79,20 @@ namespace CaptionScribe.Services
                 throw new InvalidOperationException(
                     "Caption Scribe's executable could not be found, so it cannot be added to startup.");
 
-            _store.SetRunCommand("\"" + exe + "\" " + StartupArgument);
+            string? previous = _store.GetRunCommand();
+            _store.SetRunCommand(RunCommand(exe));
             try
             {
                 _store.SetApproved((byte[])EnabledApprovedBlob.Clone());
             }
             catch
             {
-                try { _store.DeleteRunCommand(); } catch { /* best-effort rollback */ }
+                try
+                {
+                    if (previous == null) _store.DeleteRunCommand();
+                    else _store.SetRunCommand(previous);
+                }
+                catch (Exception ex) { _log.Warning("Could not restore startup command. " + ex.Message); }
                 throw;
             }
         }

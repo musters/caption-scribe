@@ -61,9 +61,9 @@ namespace CaptionScribe.ViewModels
             }
         }
 
-        internal readonly record struct SaveOutcome(bool Saved, bool AudioIncomplete)
+        internal readonly record struct SaveOutcome(bool Saved, bool Incomplete)
         {
-            public bool Complete => Saved && !AudioIncomplete;
+            public bool Complete => Saved && !Incomplete;
         }
 
         public async Task<SaveOutcome> SaveAsync()
@@ -74,9 +74,17 @@ namespace CaptionScribe.ViewModels
             _setBusy(true, "Saving transcript…");
             try
             {
-                var snapshot = await Task.Run(() => _controller.GetExportSnapshot()).ConfigureAwait(true);
+                bool includePeople = _settings.EnableParticipantCapture;
+                var (snapshot, tracks) = await Task.Run(() =>
+                {
+                    var captured = _controller.GetExportSnapshot(includePeople ? _participants : null);
+                    return (captured, new AudioExport(captured.AudioWavPaths, captured.MicWavPaths,
+                        captured.PlaybackLengths, captured.MicLengths));
+                }).ConfigureAwait(true);
+                using var audio = tracks;
+                var people = snapshot.Participants;
                 bool hasAudio = snapshot.AudioWavPaths.Count > 0 || snapshot.MicWavPaths.Count > 0;
-                bool hasParticipants = _settings.EnableParticipantCapture && _participants.Count > 0;
+                bool hasParticipants = people.Count > 0;
                 bool offerFolder = hasAudio || hasParticipants;
 
                 bool audioOnly = hasAudio && snapshot.Timed.Count == 0 && string.IsNullOrEmpty(snapshot.Plain);
@@ -97,27 +105,32 @@ namespace CaptionScribe.ViewModels
 
                 bool timestamps = _settings.ShowTimestamps;
                 bool perTurn = _settings.TimestampsPerTurn;
-                var cleanupMode = cleanup.Value;
-                try
-                {
-                    await Task.Run(() =>
-                    {
-                        if (titleChoice.Value.GroupInFolder && offerFolder)
-                            path = MoveIntoMeetingFolder(path, suggested);
-                        if (audioOnly) return;
-                        string text = TranscriptExport.Build(cleanupMode, timestamps, perTurn, snapshot.Timed, snapshot.Plain);
-                        _fileWriter.Write(path, text);
-                    }).ConfigureAwait(true);
-                }
-                catch (Exception ex)
-                {
-                    _dialogs.Info("Save failed", ex.Message);
+                string? group = titleChoice.Value.GroupInFolder && offerFolder ? suggested : null;
+                var destination = await Task.Run(() => new ExportDestination(path, group, audioOnly,
+                    hasParticipants, audio.MaxOutputParts, _controller.AutoSavePath)).ConfigureAwait(true);
+                if (destination.Existing.Count > 0 && !_dialogs.ConfirmYesNo("Replace existing files?",
+                    "Saving may replace the following files, including possible audio fallbacks. Continue?\n\n" +
+                    string.Join(Environment.NewLine, destination.Existing)))
                     return default;
-                }
 
-                await WriteParticipantsImageAsync(path, titleChoice.Value.Title.Trim(), snapshot.StartedAt).ConfigureAwait(true);
-                bool audioComplete = !hasAudio || await WriteAudioAsync(snapshot, path).ConfigureAwait(true);
-                return new SaveOutcome(!audioOnly || audioComplete, !audioComplete);
+                await Task.Run(() =>
+                {
+                    if (group != null)
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination.PathForSave)!);
+                    if (audioOnly) return;
+                    string text = TranscriptExport.Build(cleanup.Value, timestamps, perTurn, snapshot.Timed, snapshot.Plain);
+                    _fileWriter.Write(destination.PathForSave, text, destination.Existing.Contains(destination.PathForSave));
+                }).ConfigureAwait(true);
+
+                bool imageComplete = !hasParticipants || await WriteParticipantsImageAsync(destination,
+                    titleChoice.Value.Title.Trim(), snapshot.StartedAt, people).ConfigureAwait(true);
+                bool audioComplete = !hasAudio || await WriteAudioAsync(snapshot, audio, destination).ConfigureAwait(true);
+                return new SaveOutcome(!audioOnly || audioComplete, !audioComplete || !imageComplete);
+            }
+            catch (Exception ex)
+            {
+                _dialogs.Info("Save failed", ex.Message);
+                return default;
             }
             finally
             {
@@ -127,33 +140,15 @@ namespace CaptionScribe.ViewModels
             }
         }
 
-        private static string MoveIntoMeetingFolder(string pickedPath, string suggestedFileName)
+        private async Task<bool> WriteAudioAsync(TranscriptSnapshot snapshot, AudioExport audio,
+            ExportDestination destination)
         {
-            string? parent = Path.GetDirectoryName(pickedPath);
-            if (string.IsNullOrEmpty(parent))
-                return pickedPath;
-            string folder = Path.Combine(parent, Path.GetFileNameWithoutExtension(suggestedFileName));
-            Directory.CreateDirectory(folder);
-            return Path.Combine(folder, Path.GetFileName(pickedPath));
-        }
-
-        private async Task<bool> WriteAudioAsync(TranscriptSnapshot snapshot,
-            string transcriptPath)
-        {
-            string destBase = Path.Combine(
-                Path.GetDirectoryName(transcriptPath) ?? "",
-                Path.GetFileNameWithoutExtension(transcriptPath));
             try
             {
-                var result = await Task.Run(() =>
-                {
-                    _controller.FlushAudioForExport();
-                    var loop = snapshot.AudioWavPaths;
-                    var mic = snapshot.MicWavPaths;
-                    string? directory = Path.GetDirectoryName(loop.Count > 0 ? loop[0] : mic[0]);
-                    return AudioExport.TrySaveListeningFiles(loop, mic, destBase, directory,
-                        budget: snapshot.AudioBudget, sealPausedAudio: snapshot.SealPausedAudio);
-                }).ConfigureAwait(true);
+                string? directory = Path.GetDirectoryName(snapshot.AudioWavPath ?? snapshot.MicWavPath);
+                var result = await Task.Run(() => audio.SaveListeningFiles(destination.BasePath, directory,
+                    budget: snapshot.AudioBudget, sealPausedAudio: snapshot.SealPausedAudio,
+                    replacements: destination.Existing)).ConfigureAwait(true);
                 if (!string.IsNullOrWhiteSpace(result.Warning))
                     _dialogs.Info("Meeting audio", result.Warning);
                 return result.Path != null && !result.Partial;
@@ -165,21 +160,23 @@ namespace CaptionScribe.ViewModels
             }
         }
 
-        private async Task WriteParticipantsImageAsync(string transcriptPath, string meetingTitle, DateTime started)
+        private async Task<bool> WriteParticipantsImageAsync(ExportDestination destination,
+            string meetingTitle, DateTime started, IReadOnlyList<Participant> people)
         {
-            if (!_settings.EnableParticipantCapture || _participants.Count == 0)
-                return;
-            int count = _participants.Count;
-            var pngPath = Path.ChangeExtension(transcriptPath, null) + "-Participants.png";
+            int count = people.Count;
+            var pngPath = destination.ParticipantPath;
             var header = $"{meetingTitle} — {started:yyyy-MM-dd} — {started:HH:mm}\n" +
                          $"{count} participant{(count == 1 ? "" : "s")}";
             try
             {
-                await Task.Run(() => _participants.WriteImage(pngPath, header)).ConfigureAwait(true);
+                await Task.Run(() => _participants.WriteImage(pngPath, header, people,
+                    destination.Existing.Contains(pngPath))).ConfigureAwait(true);
+                return true;
             }
             catch (Exception ex)
             {
                 _dialogs.Info("Participants image", "Could not write the participants image: " + ex.Message);
+                return false;
             }
         }
     }

@@ -99,7 +99,7 @@ namespace CaptionScribe.Tests
         {
             var dir = Path.Combine(Path.GetTempPath(), "CaptionScribeVmClear", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "scribe-1.txt"), "x");
+            File.WriteAllText(Path.Combine(dir, "scribe-20261020-143004.txt"), "x");
             try
             {
                 var dialogs = new FakeDialogService { ConfirmYesNoResult = false };
@@ -119,14 +119,14 @@ namespace CaptionScribe.Tests
             string dir = Directory.CreateTempSubdirectory("ScribeProtect-").FullName;
             try
             {
-                string transcript = Path.Combine(dir, "scribe-a.txt");
+                string transcript = Path.Combine(dir, "scribe-20261020-143006.txt");
                 foreach (var suffix in new[] { ".txt", ".wav", "-part2.wav", "-mic.wav", "-mic-part3.wav", "-2.wav" })
-                    File.WriteAllText(Path.Combine(dir, "scribe-a" + suffix), "recorded");
+                    File.WriteAllText(Path.Combine(dir, "scribe-20261020-143006" + suffix), "recorded");
                 var vm = new SettingsViewModel(new AppSettings(), new FakeDialogService(), () => null,
                     new FakeStartupLaunchService(), NullLog.Instance, transcript) { AutoSaveDir = dir };
                 vm.ClearAutoSaveCommand.Execute(null);
                 Assert.Equal(5, Directory.GetFiles(dir).Length);
-                Assert.False(File.Exists(Path.Combine(dir, "scribe-a-2.wav")));
+                Assert.False(File.Exists(Path.Combine(dir, "scribe-20261020-143006-2.wav")));
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -136,7 +136,7 @@ namespace CaptionScribe.Tests
         {
             var dir = Path.Combine(Path.GetTempPath(), "CaptionScribeVmClear", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "scribe-1.txt"), "x");
+            File.WriteAllText(Path.Combine(dir, "scribe-20261020-143004.txt"), "x");
             try
             {
                 var dialogs = new FakeDialogService { ConfirmYesNoResult = true };

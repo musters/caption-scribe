@@ -149,6 +149,39 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
+        public void GetExportSnapshot_FreezesBothStreamsWhileCaptureContinues()
+        {
+            var settings = new AppSettings
+            {
+                Region = new CaptureRegion(1, 2, 10, 10),
+                EnableCaptureAudio = true,
+                EnableMicrophoneCapture = true,
+                AutoSaveDirectory = _dir
+            };
+            using var controller = new CaptureController(settings, NullLog.Instance,
+                new BudgetCaptureFactory(), new BudgetCaptureFactory(), _ => Task.CompletedTask);
+            controller.Start();
+            var roster = new FakeParticipantCollector { Count = 2 };
+            TranscriptSnapshot snapshot = default;
+            Assert.True(WaitUntil(() =>
+            {
+                snapshot = controller.GetExportSnapshot(roster);
+                return snapshot.AudioWavPaths.Count > 0 && snapshot.MicWavPaths.Count > 0;
+            }));
+            roster.Count = 3;
+            long playback = Assert.Single(snapshot.PlaybackLengths!);
+            long mic = Assert.Single(snapshot.MicLengths!);
+            Assert.True(WaitUntil(() => new FileInfo(snapshot.AudioWavPath!).Length > playback + PcmWavWriter.HeaderSize
+                && new FileInfo(snapshot.MicWavPath!).Length > mic + PcmWavWriter.HeaderSize));
+            using var export = new AudioExport(snapshot.AudioWavPaths, snapshot.MicWavPaths,
+                snapshot.PlaybackLengths, snapshot.MicLengths);
+            var result = export.SaveListeningFiles(Path.Combine(_dir, "meeting"), _dir, (_, _) => false);
+            Assert.Equal(Math.Max(playback, mic * 2) + PcmWavWriter.HeaderSize, new FileInfo(result.Path!).Length);
+            Assert.Equal(2, snapshot.Participants.Count);
+            Assert.True(controller.IsRunning);
+        }
+
+        [Fact]
         public void Dispose_ActiveRecording_FinalizesAndReleasesBothWavs()
         {
             var settings = new AppSettings

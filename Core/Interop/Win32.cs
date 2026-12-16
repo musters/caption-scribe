@@ -278,7 +278,7 @@ namespace CaptionScribe.Core.Interop
                 ProcessNameCache.Clear();
         }
 
-        private static string QueryProcessName(uint pid)
+        internal static string QueryProcessName(uint pid)
         {
             IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
             if (handle == IntPtr.Zero)

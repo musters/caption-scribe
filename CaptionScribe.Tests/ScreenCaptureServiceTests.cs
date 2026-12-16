@@ -87,6 +87,19 @@ namespace CaptionScribe.Tests
             Assert.Equal(18, h);
         }
 
+        [Theory]
+        [InlineData(3840, 100, 3)]
+        [InlineData(100, 3840, 4)]
+        [InlineData(12000, 40, 1)]
+        public void ClampProcessedSize_RespectsOcrEdgeEvenBelowAreaLimit(int width, int height, int scale)
+        {
+            ScreenCaptureService.ClampProcessedSize(width, height, scale, out int w, out int h);
+            int max = (int)Windows.Media.Ocr.OcrEngine.MaxImageDimension;
+            Assert.InRange(w, 1, max);
+            Assert.InRange(h, 1, max);
+            Assert.InRange((long)w * h, 1, ScreenCaptureService.MaxProcessedPixels);
+        }
+
         [Fact]
         public void ClampProcessedSize_CapsHugeFrames()
         {

@@ -26,6 +26,7 @@ namespace CaptionScribe.Services
         private readonly AutosaveScheduler _autosave;
         private readonly AudioTimeline _audioTimeline = new();
         private AudioDiskBudget _audioBudget = null!;
+        private readonly WasapiLoopbackFactory? _playbackFactory;
         private readonly LoopbackAudioSession _audio;
         private readonly LoopbackAudioSession _mic;
         private volatile CancellationTokenSource? _cts;
@@ -33,6 +34,7 @@ namespace CaptionScribe.Services
         private volatile bool _running;
         private volatile bool _startQueued;
         private int _lifecycleEpoch;
+        private int _sampleEpoch;
 
         private DateTime? _sessionStartedAt;
         private bool _lastAudioEnabled;
@@ -51,6 +53,9 @@ namespace CaptionScribe.Services
         public bool IsRunning => _running;
         public bool HasRecordedAudio => _audio.HasRecordedAudio || _mic.HasRecordedAudio;
         public bool IsAudioCapturing => (_audio.IsCapturing && !_audio.ApparentlySilent) || _mic.IsCapturing;
+        public PlaybackSource Playback => _audio.IsCapturing
+            ? _playbackFactory?.Source ?? PlaybackSource.None : PlaybackSource.None;
+        public bool IsMicCapturing => _mic.IsCapturing;
         public bool AudioFailed => (_audio.Failed || _audio.ApparentlySilent) && !_mic.IsCapturing;
         public bool AudioBudgetNearLimit => _audioBudget.NearLimit;
         public AudioStopReason AudioStopReason
@@ -99,9 +104,10 @@ namespace CaptionScribe.Services
                 new TranscriptAutoSaver(aggregator.GetLinesFrom, () => _settings.AutoSaveDirectory, log),
                 log);
             _audioBudget = NewAudioBudget(settings.AudioDiskBudgetGb, audioBudgetBytes);
-            _audio = new LoopbackAudioSession(log,
-                loopbackFactory ?? new WasapiLoopbackFactory(() => _windows.TryGetTeamsProcessId(_snapshot.TeamsWindowTitleHint), log),
-                timeline: _audioTimeline);
+            loopbackFactory ??= new WasapiLoopbackFactory(
+                () => _windows.TryGetTeamsProcessId(_snapshot.TeamsWindowTitleHint), log);
+            _playbackFactory = loopbackFactory as WasapiLoopbackFactory;
+            _audio = new LoopbackAudioSession(log, loopbackFactory, timeline: _audioTimeline);
             _mic = new LoopbackAudioSession(log, microphoneFactory ?? new WasapiMicFactory(), "Microphone",
                 destinationChannels: 1, timeline: _audioTimeline);
         }
@@ -299,9 +305,17 @@ namespace CaptionScribe.Services
             var s = _snapshot;
             if (s.Region is not null && _teams.Allow(s, msg => CaptureError?.Invoke(this, msg)))
             {
+                int epoch = _frames.Epoch;
+                // Reset on the capture thread so a stale frame cannot repopulate
+                // the change detector after Clear.
+                if (_sampleEpoch != epoch)
+                {
+                    _capture.ResetChangeDetection();
+                    _sampleEpoch = epoch;
+                }
                 var raw = await _grabber.GrabAsync(s, token);
                 if (_capture.HasMeaningfulChange(raw))
-                    await _frames.RecognizeAsync(raw, s, token);
+                    await _frames.RecognizeAsync(raw, s, epoch, token);
             }
         }
 
@@ -322,16 +336,20 @@ namespace CaptionScribe.Services
         public IReadOnlyList<TimedLine> GetTimedTranscript() => _frames.GetTimedLines();
         public IReadOnlyList<TimedLine> GetTimedTail(int maxLines) => _frames.GetTimedTail(maxLines);
 
-        public TranscriptSnapshot GetExportSnapshot()
+        public TranscriptSnapshot GetExportSnapshot(IParticipantCollector? participants = null)
         {
-            var (timed, plain) = _frames.GetExportSnapshot();
             _audio.WaitForIdle();
             _mic.WaitForIdle();
-            var wavs = _audio.SnapshotWavPaths();
-            var mics = _mic.SnapshotWavPaths();
+            var (timed, plain, attachments) = _frames.GetExportSnapshot(() =>
+                (Tracks: LoopbackAudioSession.SnapshotTracks(_audio, _mic),
+                 People: participants?.Snapshot() ?? Array.Empty<Participant>()));
+            var (playback, mic) = attachments.Tracks;
             return new TranscriptSnapshot(timed, plain, _sessionStartedAt ?? DateTime.Now,
-                AudioExport.UsefulWavs(wavs, _audio.HasRecordedAudio), AudioExport.UsefulWavs(mics, _mic.HasRecordedAudio))
+                playback.Paths, mic.Paths)
             {
+                Participants = attachments.People,
+                PlaybackLengths = playback.DataBytes,
+                MicLengths = mic.DataBytes,
                 AudioBudget = _audioBudget,
                 SealPausedAudio = SealPausedAudio
             };
@@ -343,17 +361,10 @@ namespace CaptionScribe.Services
             _mic.SealPausedWriter();
         }
 
-        public void FlushAudioForExport()
+        public bool ClearTranscript(Action? resetParticipants = null)
         {
-            _audio.FlushForSnapshot();
-            _mic.FlushForSnapshot();
-        }
-
-        public void ClearTranscript()
-        {
-            _autosave.Flush(final: true);
-            _frames.Clear();
-            _autosave.Roll();
+            if (!_frames.TryClear(_autosave, resetParticipants))
+                return false;
             lock (_lifecycle)
             {
                 _audio.EnqueueBudgetAction(_audioBudget.Dispose);
@@ -366,9 +377,9 @@ namespace CaptionScribe.Services
                     SyncAudio(force: true);
                 }
             }
-            _capture.ResetChangeDetection();
             _sessionStartedAt = _running ? DateTime.Now : null;
             _log.Info("Transcript cleared.");
+            return true;
         }
 
         public void Dispose()

@@ -8,7 +8,11 @@ namespace CaptionScribe.Services
     {
         private sealed record Part(string Target, string Staged, string Backup);
 
-        public static void Publish(IReadOnlyList<string> sources, string destinationBase)
+        public static string PartPath(string destinationBase, int index)
+            => destinationBase + (index == 0 ? "" : "-part" + (index + 1)) + ".wav";
+
+        public static void Publish(IReadOnlyList<string> sources, string destinationBase,
+            IReadOnlySet<string>? replacements = null)
         {
             var parts = new List<Part>(sources.Count);
             string id = Guid.NewGuid().ToString("N");
@@ -17,7 +21,7 @@ namespace CaptionScribe.Services
             {
                 for (int i = 0; i < sources.Count; i++)
                 {
-                    string target = destinationBase + (i == 0 ? "" : "-part" + (i + 1)) + ".wav";
+                    string target = PartPath(destinationBase, i);
                     string temp = target + "." + id;
                     var part = new Part(target, temp + ".pending", temp + ".backup");
                     parts.Add(part);
@@ -25,7 +29,7 @@ namespace CaptionScribe.Services
                 }
                 foreach (var part in parts)
                 {
-                    if (File.Exists(part.Target))
+                    if (replacements?.Contains(part.Target) == true && File.Exists(part.Target))
                         File.Replace(part.Staged, part.Target, part.Backup);
                     else
                         File.Move(part.Staged, part.Target);

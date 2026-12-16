@@ -35,9 +35,7 @@ namespace CaptionScribe.Services
 
         public void EnqueueStop() => Enqueue(() => _saver.Stop());
 
-        public void Flush(bool final) => _saver.Flush(final);
-
-        public void Roll() => _saver.Roll();
+        public bool TryFinalizeAndRoll(Action reset) => _saver.TryFinalizeAndRoll(reset);
 
         public void Dispose()
         {

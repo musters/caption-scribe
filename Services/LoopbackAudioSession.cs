@@ -94,6 +94,15 @@ namespace CaptionScribe.Services
         public float Level => _level;
         public AudioStopReason StopReason => (AudioStopReason)Volatile.Read(ref _stopReason);
 
+        public static (AudioTrackSnapshot Playback, AudioTrackSnapshot Mic) SnapshotTracks(
+            LoopbackAudioSession playback, LoopbackAudioSession mic)
+        {
+            // Always acquire playback first. Release both before any disk reads.
+            lock (playback._gate)
+            lock (mic._gate)
+                return (playback._segments.Snapshot(), mic._segments.Snapshot());
+        }
+
         public string? SnapshotWavPath()
         {
             FlushForSnapshot();

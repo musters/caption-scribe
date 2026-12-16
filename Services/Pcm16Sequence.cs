@@ -18,12 +18,23 @@ namespace CaptionScribe.Services
         public int Channels { get; private set; }
         public int BlockAlign => Channels * sizeof(short);
         public long TotalDataBytes { get; private set; }
+        // Direct export is safe only when every closed part still ends at the
+        // original capture boundary. Otherwise use a bounded snapshot or fail.
+        public bool SameLengths(Pcm16Sequence other)
+        {
+            if (_parts.Count != other._parts.Count) return false;
+            for (int i = 0; i < _parts.Count; i++)
+                if (_parts[i] != other._parts[i]) return false;
+            return true;
+        }
+
         public long SnapshotBytes => TotalDataBytes + (long)_parts.Count * PcmWavWriter.HeaderSize;
 
-        public static bool TryOpen(IReadOnlyList<string> paths, FileShare share, out Pcm16Sequence sequence)
+        public static bool TryOpen(IReadOnlyList<string> paths, FileShare share, out Pcm16Sequence sequence,
+            IReadOnlyList<long>? capturedBytes = null)
         {
             sequence = null!;
-            if (paths.Count == 0) return false;
+            if (paths.Count == 0 || (capturedBytes != null && capturedBytes.Count != paths.Count)) return false;
             var result = new Pcm16Sequence(share);
             try
             {
@@ -50,6 +61,12 @@ namespace CaptionScribe.Services
                     result.Channels = channels;
                     long length = Math.Min(stream.Length - PcmWavWriter.HeaderSize, PcmWavWriter.MaxDataBytes);
                     length -= length % result.BlockAlign;
+                    if (capturedBytes != null)
+                    {
+                        long limit = capturedBytes[result._parts.Count];
+                        if (limit > length || limit % result.BlockAlign != 0) return false;
+                        length = limit;
+                    }
                     if (length <= 0) return false;
                     result._parts.Add(new Part(path, result.TotalDataBytes, length));
                     result.TotalDataBytes += length;

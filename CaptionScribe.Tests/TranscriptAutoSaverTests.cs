@@ -37,6 +37,38 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
+        public void Flush_RevisesCommittedLinesAcrossPauseAndResume()
+        {
+            var aggregator = new TranscriptAggregator(0.71);
+            using var saver = new TranscriptAutoSaver(aggregator.GetLinesFrom, () => _dir, NullLog.Instance);
+            var lines = Enumerable.Range(0, 25).Select(i => new string((char)('a' + i), 12)).ToArray();
+            aggregator.AddSnapshot(lines);
+            saver.Stop();
+            Assert.Equal(5, File.ReadAllLines(saver.CurrentPath).Length);
+            saver.Start(TimeSpan.FromMinutes(1));
+            lines[0] += "b";
+            aggregator.AddSnapshot(lines);
+            saver.Stop();
+            Assert.Equal(lines[0], File.ReadLines(saver.CurrentPath).First());
+            Assert.True(saver.Flush(final: true));
+            Assert.Equal(lines, File.ReadAllLines(saver.CurrentPath));
+        }
+
+        [Fact]
+        public void Flush_RetryAfterPartialWriteDoesNotDuplicateLines()
+        {
+            using var saver = NewSaver();
+            _lines.Add("one");
+            Assert.True(saver.Flush(true));
+            _lines.Add("two");
+            using (File.Open(saver.CurrentPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                Assert.False(saver.Flush(true));
+            File.AppendAllText(saver.CurrentPath, "tw");
+            Assert.True(saver.Flush(true));
+            Assert.Equal(_lines, File.ReadAllLines(saver.CurrentPath));
+        }
+
+        [Fact]
         public void FinalFlush_WritesEverything()
         {
             for (int i = 0; i < 25; i++) _lines.Add($"line {i}");
@@ -140,8 +172,8 @@ namespace CaptionScribe.Tests
         public void ClearDirectory_DeletesOnlyScribeFiles()
         {
             Directory.CreateDirectory(_dir);
-            File.WriteAllText(Path.Combine(_dir, "scribe-1.txt"), "a");
-            File.WriteAllText(Path.Combine(_dir, "scribe-2.txt"), "b");
+            File.WriteAllText(Path.Combine(_dir, "scribe-20261020-143004.txt"), "a");
+            File.WriteAllText(Path.Combine(_dir, "scribe-20261020-143005.txt"), "b");
             File.WriteAllText(Path.Combine(_dir, "notes.txt"), "keep");
 
             int removed = TranscriptAutoSaver.ClearDirectory(_dir);
@@ -161,8 +193,8 @@ namespace CaptionScribe.Tests
         public void CountSaves_CountsOnlyScribeFiles()
         {
             Directory.CreateDirectory(_dir);
-            File.WriteAllText(Path.Combine(_dir, "scribe-1.txt"), "a");
-            File.WriteAllText(Path.Combine(_dir, "scribe-2.txt"), "b");
+            File.WriteAllText(Path.Combine(_dir, "scribe-20261020-143004.txt"), "a");
+            File.WriteAllText(Path.Combine(_dir, "scribe-20261020-143005.txt"), "b");
             File.WriteAllText(Path.Combine(_dir, "notes.txt"), "x");
 
             Assert.Equal(2, TranscriptAutoSaver.CountSaves(_dir));
@@ -172,7 +204,7 @@ namespace CaptionScribe.Tests
         public void TotalBytes_CountsOnlyScribeFiles()
         {
             Directory.CreateDirectory(_dir);
-            File.WriteAllText(Path.Combine(_dir, "scribe-1.txt"), "abc");
+            File.WriteAllText(Path.Combine(_dir, "scribe-20261020-143004.txt"), "abc");
             File.WriteAllText(Path.Combine(_dir, "notes.txt"), "unrelated");
             Assert.Equal(3, TranscriptAutoSaver.TotalBytes(_dir));
         }
@@ -181,8 +213,8 @@ namespace CaptionScribe.Tests
         public void DeleteSavesOlderThan_RemovesOld_KeepsRecent()
         {
             Directory.CreateDirectory(_dir);
-            var old = Path.Combine(_dir, "scribe-old.txt");
-            var recent = Path.Combine(_dir, "scribe-new.txt");
+            var old = Path.Combine(_dir, "scribe-20261020-143001.txt");
+            var recent = Path.Combine(_dir, "scribe-20261020-143002.txt");
             File.WriteAllText(old, "a");
             File.WriteAllText(recent, "b");
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-40));

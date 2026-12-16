@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using CaptionScribe.Models;
 using CaptionScribe.Services;
 
 namespace CaptionScribe.Tests
@@ -18,9 +20,13 @@ namespace CaptionScribe.Tests
         public void Stop() => StopCalls++;
         public void Reset() => ResetCalls++;
 
-        public void WriteImage(string path, string title)
+        public bool FailWrite { get; set; }
+        public IReadOnlyList<Participant> Snapshot() => new Participant[Count];
+
+        public void WriteImage(string path, string title, IReadOnlyList<Participant> people, bool overwrite)
         {
             WriteCalls++;
+            if (FailWrite) throw new System.IO.IOException("Image locked");
             LastPath = path;
             LastTitle = title;
         }

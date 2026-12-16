@@ -518,6 +518,8 @@ namespace CaptionScribe.Services
         private readonly Func<uint, ILoopbackCapture> _openProcess;
         private readonly Func<ILoopbackCapture> _openDevice;
         private int _loggedMissingProcess;
+        private volatile PlaybackSource _source;
+        public PlaybackSource Source => _source;
 
         public WasapiLoopbackFactory(Func<uint>? teamsProcessId = null, ILog? log = null,
             Func<uint, ILoopbackCapture>? openProcess = null, Func<ILoopbackCapture>? openDevice = null)
@@ -530,6 +532,7 @@ namespace CaptionScribe.Services
 
         public ILoopbackCapture Start()
         {
+            _source = PlaybackSource.None;
             uint pid = _teamsProcessId();
             return WasapiLoopbackCapture.PreferProcess(pid,
                 processId =>
@@ -537,6 +540,7 @@ namespace CaptionScribe.Services
                     try
                     {
                         var capture = _openProcess(processId);
+                        _source = PlaybackSource.Teams;
                         _log?.Info($"Meeting audio: Teams process loopback (pid {processId}).");
                         return capture;
                     }
@@ -550,7 +554,9 @@ namespace CaptionScribe.Services
                 {
                     if (pid == 0 && Interlocked.Exchange(ref _loggedMissingProcess, 1) == 0)
                         _log?.Info("Meeting audio: Teams window not found; using device playback.");
-                    return _openDevice();
+                    var capture = _openDevice();
+                    _source = PlaybackSource.DefaultDevice;
+                    return capture;
                 });
         }
     }

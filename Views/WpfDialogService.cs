@@ -90,6 +90,8 @@ namespace CaptionScribe.Views
             {
                 Filter = audioOnly ? "Meeting audio (*.mp3)|*.mp3" : "Text file (*.txt)|*.txt|Markdown (*.md)|*.md",
                 FileName = suggestedFileName,
+                // The workflow checks the final path after grouping and all format fallbacks.
+                OverwritePrompt = false,
             };
             if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
                 dialog.InitialDirectory = initialDirectory;

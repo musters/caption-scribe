@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using CaptionScribe.Core.Logging;
 
@@ -23,8 +25,10 @@ namespace CaptionScribe.Services
         private readonly ILog _log;
         private readonly object _gate = new();
 
-        private string _path;
+        private volatile string _path;
         private int _appendedCount;
+        private string[] _writtenTail = Array.Empty<string>();
+        private bool _rewriteRequired;
         private Timer? _timer;
         private bool _disposed;
 
@@ -37,10 +41,7 @@ namespace CaptionScribe.Services
         }
 
         /// <summary>Path of the file currently being appended to.</summary>
-        public string CurrentPath
-        {
-            get { lock (_gate) return _path; }
-        }
+        public string CurrentPath => _path;
 
         /// <summary>Starts (or restarts) the periodic append timer.</summary>
         public void Start(TimeSpan interval)
@@ -61,47 +62,74 @@ namespace CaptionScribe.Services
             Flush(final: false);
         }
 
-        /// <summary>Rolls to a fresh file (the previous one stays on disk) and resets the append cursor.</summary>
         public void Roll()
+        {
+            lock (_gate) SetPath(NewPath());
+        }
+
+        private void SetPath(string path)
+        {
+            _path = path;
+            _appendedCount = 0;
+            _writtenTail = Array.Empty<string>();
+            _rewriteRequired = false;
+        }
+
+        // The caller holds the frame lock. Keep the timer out until both the
+        // transcript and the append cursor belong to the new scribe.
+        internal bool TryFinalizeAndRoll(Action reset)
         {
             lock (_gate)
             {
-                _path = NewPath();
-                _appendedCount = 0;
+                if (_disposed || !Flush(final: true))
+                    return false;
+                string next = NewPath();
+                reset();
+                SetPath(next);
+                return true;
             }
         }
 
-        /// <summary>
-        /// Appends newly-finalized lines to the current file. Lines within <see cref="StableMargin"/>
-        /// of the end are held back unless <paramref name="final"/> is set.
-        /// </summary>
-        public void Flush(bool final)
+        public bool Flush(bool final)
         {
             lock (_gate)
             {
-                var tail = _linesFrom(_appendedCount);
-                int holdBack = final ? 0 : StableMargin;
-                int take = tail.Count - holdBack;
-                if (take <= 0)
-                    return;
-
-                var newLines = new List<string>(take);
-                for (int i = 0; i < take; i++)
-                    newLines.Add(tail[i]);
-
                 try
                 {
-                    File.AppendAllLines(_path, newLines);
+                    // OCR can still revise some lines behind the append cursor.
+                    // Compare just that window. Rebuild only for a correction or
+                    // a failed append that might have written a partial line.
+                    int start = _appendedCount - _writtenTail.Length;
+                    var tail = _linesFrom(start);
+                    bool rewrite = _rewriteRequired || !_writtenTail.SequenceEqual(tail.Take(_writtenTail.Length))
+                        || (_appendedCount > 0 && !File.Exists(_path));
+                    if (rewrite)
+                    {
+                        start = 0;
+                        tail = _linesFrom(0);
+                    }
+                    int take = Math.Max(0, tail.Count - (final ? 0 : StableMargin));
+                    // A failed rollover may already have finalized the current tail.
+                    take = Math.Max(take, Math.Min(tail.Count, _appendedCount - start));
+                    if (take == 0 || (!rewrite && start + take == _appendedCount))
+                        return true;
+
+                    if (rewrite)
+                        ExportDestination.Publish(_path, overwrite: true, temp => File.WriteAllLines(temp, tail.Take(take)));
+                    else
+                        File.AppendAllLines(_path, tail.Take(take).Skip(_writtenTail.Length));
+
+                    _appendedCount = start + take;
+                    _writtenTail = tail.Take(take).TakeLast(TranscriptAggregator.RevisionWindow).ToArray();
+                    _rewriteRequired = false;
+                    return true;
                 }
                 catch (Exception ex)
                 {
-                    _log.Warning("Autosave append failed: " + ex.Message);
-                    return;
+                    _rewriteRequired = true;
+                    _log.Warning("Autosave failed: " + ex.Message);
+                    return false;
                 }
-
-                _appendedCount += take;
-                if (_log.IsDebugEnabled)
-                    _log.Debug($"Autosaved {newLines.Count} line(s).");
             }
         }
 
@@ -137,7 +165,7 @@ namespace CaptionScribe.Services
         {
             var dir = ResolveDir();
 
-            var stamp = $"scribe-{DateTime.Now:yyyyMMdd-HHmmss}";
+            var stamp = DateTime.Now.ToString("'scribe-'yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
             var path = Path.Combine(dir, stamp + ".txt");
             // Guard against two rolls within the same second landing on one file.
             for (int n = 2; File.Exists(path) || File.Exists(AudioAutoSave.WavPathForTranscript(path)) ||
@@ -188,7 +216,7 @@ namespace CaptionScribe.Services
                 return 0;
 
             int deleted = 0;
-            foreach (var file in Directory.GetFiles(dir, "scribe-*.txt"))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Text))
             {
                 if (string.Equals(Path.GetFileName(file), Path.GetFileName(currentTranscript), StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -201,7 +229,7 @@ namespace CaptionScribe.Services
         public static int CountSaves(string? configuredDir)
         {
             var dir = DirectoryFor(configuredDir);
-            return Directory.Exists(dir) ? Directory.GetFiles(dir, "scribe-*.txt").Length : 0;
+            return Directory.Exists(dir) ? AutosaveFiles.Enumerate(dir, AutosaveKind.Text).Count() : 0;
         }
 
         /// <summary>Total bytes held by autosaved transcripts in the folder.</summary>
@@ -211,7 +239,7 @@ namespace CaptionScribe.Services
             if (!Directory.Exists(dir))
                 return 0;
             long total = 0;
-            foreach (var file in Directory.GetFiles(dir, "scribe-*.txt"))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Text))
             {
                 try { total += new FileInfo(file).Length; }
                 catch { /* skip an unreadable file */ }
@@ -228,7 +256,7 @@ namespace CaptionScribe.Services
 
             var cutoff = DateTime.UtcNow - age;
             int deleted = 0;
-            foreach (var file in Directory.GetFiles(dir, "scribe-*.txt"))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Text))
             {
                 try { if (File.GetLastWriteTimeUtc(file) < cutoff) { File.Delete(file); deleted++; } }
                 catch { /* skip a locked file */ }

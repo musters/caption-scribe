@@ -34,11 +34,11 @@ namespace CaptionScribe.Tests
         [Fact]
         public void Reconcile_CountsAudioAndTempsButIgnoresTextAndOtherFiles()
         {
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1.wav"), new byte[3]);
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1-mic.wav"), new byte[5]);
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1-part2.wav"), new byte[7]);
-            File.WriteAllBytes(Path.Combine(_dir, "export-x.tmp.wav"), new byte[11]);
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-1.txt"), new byte[13]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004.wav"), new byte[3]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004-mic.wav"), new byte[5]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004-part2.wav"), new byte[7]);
+            File.WriteAllBytes(Path.Combine(_dir, "export-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp.wav"), new byte[11]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143004.txt"), new byte[13]);
             File.WriteAllBytes(Path.Combine(_dir, "other.wav"), new byte[17]);
             var budget = New(1_000_000);
 
@@ -78,8 +78,8 @@ namespace CaptionScribe.Tests
         [Fact]
         public void Export_ReservesBothSnapshotsAndLongerMixThroughReconcile()
         {
-            string loop = Path.Combine(_dir, "scribe-a.wav");
-            string mic = Path.Combine(_dir, "scribe-a-mic.wav");
+            string loop = Path.Combine(_dir, "scribe-20261020-143006.wav");
+            string mic = Path.Combine(_dir, "scribe-20261020-143006-mic.wav");
             using (var writer = new PcmWavWriter(loop, 48000, 2)) writer.Write(new byte[400]);
             using (var writer = new PcmWavWriter(mic, 16000, 1)) writer.Write(new byte[200]);
             const int originals = 600 + 2 * PcmWavWriter.HeaderSize;
@@ -102,7 +102,7 @@ namespace CaptionScribe.Tests
         [Fact]
         public void Export_ClosedPartsAtLimit_EncodesDirectlyOrFallsBackToNumberedWavs()
         {
-            string[] paths = { Path.Combine(_dir, "scribe-x.wav"), Path.Combine(_dir, "scribe-x-part2.wav") };
+            string[] paths = { Path.Combine(_dir, "scribe-20261020-143007.wav"), Path.Combine(_dir, "scribe-20261020-143007-part2.wav") };
             foreach (string path in paths)
             {
                 using var writer = new PcmWavWriter(path, 8000, 1);
@@ -130,7 +130,7 @@ namespace CaptionScribe.Tests
             Assert.True(budget.TryReserveCapture(900));
             budget.Reconcile();
             Assert.False(budget.TryReserve(101));
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-pending.wav"), new byte[900]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143008.wav"), new byte[900]);
             budget.CompleteCaptureWrite(900);
             budget.Reconcile();
             Assert.Equal(900, budget.UsedBytes);
@@ -141,7 +141,7 @@ namespace CaptionScribe.Tests
         {
             using var budget = New(1000);
             Assert.True(budget.TryReserveCapture(500));
-            File.WriteAllBytes(Path.Combine(_dir, "scribe-active.wav"), new byte[500]);
+            File.WriteAllBytes(Path.Combine(_dir, "scribe-20261020-143009.wav"), new byte[500]);
             budget.Reconcile();
             budget.CompleteCaptureWrite(500);
             Assert.Equal(500, budget.UsedBytes);

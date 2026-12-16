@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace CaptionScribe.Services
@@ -12,8 +13,6 @@ namespace CaptionScribe.Services
         public const long SegmentBytes = 1L << 30;
         public const long CachePromptByteThreshold = 1L << 30;
         public const long BytesPerGb = 1_000_000_000L;
-        private const string WavPattern = "scribe-*.wav";
-        internal const string ExportTempPattern = "export-*.tmp.wav";
 
         public static string DirectoryFor(string? configuredDir) => TranscriptAutoSaver.DirectoryFor(configuredDir);
 
@@ -30,7 +29,7 @@ namespace CaptionScribe.Services
         public static int CountFiles(string? configuredDir)
         {
             var dir = DirectoryFor(configuredDir);
-            return Directory.Exists(dir) ? Directory.GetFiles(dir, WavPattern).Length : 0;
+            return Directory.Exists(dir) ? AutosaveFiles.Enumerate(dir, AutosaveKind.Audio).Count() : 0;
         }
 
         public static long TotalBytes(string? configuredDir)
@@ -39,7 +38,7 @@ namespace CaptionScribe.Services
             if (!Directory.Exists(dir))
                 return 0;
             long total = 0;
-            foreach (var file in Directory.GetFiles(dir, WavPattern))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Audio))
             {
                 try { total += new FileInfo(file).Length; }
                 catch { /* skip an unreadable file */ }
@@ -54,7 +53,7 @@ namespace CaptionScribe.Services
             if (!Directory.Exists(dir))
                 return 0;
             long total = TotalBytes(configuredDir);
-            foreach (var file in Directory.GetFiles(dir, ExportTempPattern))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.ExportTemp))
             {
                 if (reservedPrefix != null && Path.GetFileName(file).StartsWith(reservedPrefix, StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -70,7 +69,7 @@ namespace CaptionScribe.Services
             if (!Directory.Exists(dir))
                 return 0;
             int deleted = 0;
-            foreach (var file in Directory.GetFiles(dir, WavPattern))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Audio))
             {
                 if (currentTranscript != null)
                 {
@@ -95,7 +94,7 @@ namespace CaptionScribe.Services
                 return 0;
             var cutoff = DateTime.UtcNow - age;
             int deleted = 0;
-            foreach (var file in Directory.GetFiles(dir, WavPattern))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Audio))
             {
                 try
                 {
@@ -117,7 +116,7 @@ namespace CaptionScribe.Services
                 return 0;
             var cutoff = DateTime.UtcNow - ExportTempRetention;
             int deleted = 0;
-            foreach (var file in Directory.GetFiles(dir, ExportTempPattern))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.ExportTemp))
             {
                 try
                 {
@@ -138,7 +137,7 @@ namespace CaptionScribe.Services
             if (!Directory.Exists(dir))
                 return 0;
             int repaired = 0;
-            foreach (var file in Directory.GetFiles(dir, WavPattern))
+            foreach (var file in AutosaveFiles.Enumerate(dir, AutosaveKind.Audio))
             {
                 try
                 {

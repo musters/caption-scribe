@@ -1,21 +1,99 @@
 # Backlog
 
-Living list of work not yet scheduled. IDs are stable; do not reuse.
+IDs are permanent. `NEW` tracks product requirements, `DEFER` tracks postponed issues and
+`AUDIT` tracks code review findings. Each entry has a status (`OPEN` or `DONE`) and a priority
+(`HIGH`, `MED` or `LOW`).
 
-- **NEW-####** — new product requirements
-- **DEFER-####** — known issues we are postponing
-- **AUDIT-####** — findings from code audits
+## Open findings
 
-**Status:** `OPEN` | `DONE`  
-**Priority:** `LOW` | `MED` | `HIGH`
+No open items from the review of `1081264`. Live Teams audio routing, Windows sign-in and
+moving the Settings dialog between physical monitors still merit manual checks.
 
----
+## Completed work
+
+The entries below record the original findings and their resolutions. Later entries may
+refine earlier behavior.
+
+### AUDIT-0053 — Protect grouped exports and companion files
+
+**DONE · HIGH** — `ExportDestination` checks the final grouped path, participant PNG,
+MP3, M4A and possible numbered WAVs before writing. Declining replacement cancels the
+save. Staged output cannot overwrite a new, unapproved path. Tests cover grouped and
+companion collisions, late file creation and multipart rollback.
+
+### AUDIT-0054 — Keep the scribe when final autosave fails
+
+**DONE · HIGH** — Clear, New Scribe and the reset after Stop finalize on a worker.
+A failed flush keeps the text, participant roster, audio and current path. Retrying after
+an interrupted append rebuilds the file from memory to avoid duplicate or partial lines.
+
+### AUDIT-0055 — Restrict autosave cleanup
+
+**DONE · HIGH** — `AutosaveFiles` validates timestamps, same-second suffixes, microphone
+and part numbers, and temporary export IDs. Startup, repair, usage counts and manual cleanup
+share the same rules. Tests cover unrelated names and current-scribe exclusions.
+
+### AUDIT-0056 — Reject frames grabbed before Clear
+
+**DONE · HIGH** — The capture loop reads the epoch before the grab and resets change
+detection on the capture thread when the epoch changes. The frame and autosave locks
+serialize the final write, reset and path change. Tests cover a locked file, retry and
+a late result from the previous epoch.
+
+### AUDIT-0057 — Freeze all export inputs before the dialogs
+
+**DONE · HIGH** — The controller captures text, roster and PCM lengths for both tracks
+at one boundary. Export copies only those bytes. Direct export requires unchanged closed
+parts. Tests cover rollover, a growing file, a truncated part and changes to the roster.
+
+### AUDIT-0058 — Verify the process used for Teams audio
+
+**DONE · HIGH** — Audio selection filters windows by process name and rechecks the PID
+without the name cache. Title cues still rank Teams windows. The status bar identifies
+Teams, default playback or microphone-only capture. Tests cover title-only matches,
+activation failure and source reporting.
+
+### AUDIT-0059 — Respect the Windows OCR edge limit
+
+**DONE · MED** — The scaler enforces both `OcrEngine.MaxImageDimension` and the area
+cap, including at 1×. Participant coordinates use the actual scale on each axis.
+Tests include a 3840 × 100 strip at 3× and a tall strip.
+
+### AUDIT-0060 — Deliver the last throttled transcript change
+
+**DONE · MED** — A dispatcher timer publishes the latest change after the throttle
+interval. Capture state updates bypass the throttle. A dispatcher test verifies the
+final text and Pause/Play state without a further caption.
+
+### AUDIT-0061 — Keep Settings actions visible
+
+**DONE · MED** — The dialog uses the monitor working area and DPI. Fields scroll above
+fixed Save and Cancel buttons. Layout tests exercise 768-pixel and scaled 1080-pixel
+screen heights.
+
+### AUDIT-0062 — Detect stale Windows startup commands
+
+**DONE · MED** — Registration must match the current executable and `--startup` and
+pass the Windows approval check. Re-enabling repairs the command. Failed approval restores
+the previous command. Tests use an in-memory registry store.
+
+### AUDIT-0063 — Persist corrections behind the autosave cursor
+
+**DONE · MED** — Autosave compares the last written lines within the aggregator's revision
+window. A correction triggers a staged rewrite. Normal saves still append only new lines
+and hold back 20 lines. Tests cover edits across Pause and Play.
+
+### AUDIT-0064 — Retain the roster after a PNG failure
+
+**DONE · MED** — Stop checks image completion along with transcript and audio results.
+A failed PNG keeps the scribe available for Save Scribe. Tests cover failure and retry.
 
 ## NEW
 
-Spec: [`docs/ideas/Audio-Transcript-Requirements.md`](ideas/Audio-Transcript-Requirements.md). Implement in ID order. No extra NuGet; Microsoft / Windows / .NET / WASAPI / Media Foundation only.
-
-**Vision:** OCR captions stay the live transcript. Audio is a **sidecar black box** for the same scribe: while Play is on, we record what this PC is playing (and later the mic) into crash-safe WAV next to `scribe-*.txt`. Pause does not punch a hole in the recording. Stop/Save can take home an MP3 beside the `.txt`. Nothing leaves the machine. If audio fails, captions still work.
+The [audio requirements](ideas/Audio-Transcript-Requirements.md) describe the original plan.
+NEW-0001 through NEW-0006 delivered local playback and optional microphone recording, metering
+and export. Windows OCR supplies the transcript. Speech recognition, transcript comparison and
+speaker-side labels remain future ideas.
 
 ### NEW-0001 — Crash-safe PCM autosave writer
 
@@ -140,7 +218,7 @@ Spec: [`docs/ideas/Audio-Transcript-Requirements.md`](ideas/Audio-Transcript-Req
 
 **Fix:**
 - Prefer process loopback when a Teams PID is available; else device loopback (NEW-0002).
-- Failure or empty process capture → fall back to device; captions unaffected.
+- A missing PID or failed process activation falls back to the default device. A successfully opened but silent stream stays on the selected process. See AUDIT-0058 for title-only matches.
 - If we believe loopback is running but peaks stay ~0 for a long stretch, surface via NEW-0003 (`Audio unavailable` or a quieter “no meeting audio”) — exclusive-mode apps often never appear in loopback.
 - Help/README: process vs whole-device; Teams is the target, not a bot.
 
@@ -165,7 +243,7 @@ Spec: [`docs/ideas/Audio-Transcript-Requirements.md`](ideas/Audio-Transcript-Req
 
 ## AUDIT
 
-Performance and scalability first, then correctness / quality. Hour-long meetings (caption strip vs full-window region) are the scale target.
+These reviews covered performance, correctness and maintainability for hour-long meetings with caption strips and full-window regions.
 
 ### AUDIT-0001 — No pixel cap on region × upscale
 

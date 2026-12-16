@@ -17,12 +17,11 @@ namespace CaptionScribe.Services
             long total = 0, audio = 0;
             foreach (var file in folder.EnumerateFiles())
             {
-                bool scribe = file.Name.StartsWith("scribe-", StringComparison.OrdinalIgnoreCase);
-                bool wav = scribe && file.Extension.Equals(".wav", StringComparison.OrdinalIgnoreCase);
-                bool text = scribe && file.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase);
-                bool temp = file.Name.StartsWith("export-", StringComparison.OrdinalIgnoreCase)
-                    && file.Name.EndsWith(".tmp.wav", StringComparison.OrdinalIgnoreCase);
-                if (!wav && !text && !temp) continue;
+                var kind = AutosaveFiles.Classify(file.Name);
+                if (kind == AutosaveKind.Other) continue;
+                bool wav = kind == AutosaveKind.Audio;
+                bool text = kind == AutosaveKind.Text;
+                bool temp = kind == AutosaveKind.ExportTemp;
                 long length = file.Length;
                 var age = now - file.LastWriteTimeUtc;
                 try

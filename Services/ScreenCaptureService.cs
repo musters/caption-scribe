@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using CaptionScribe.Models;
+using Windows.Media.Ocr;
 
 namespace CaptionScribe.Services
 {
@@ -34,14 +35,11 @@ namespace CaptionScribe.Services
             int scale = Math.Max(1, upscaleFactor);
             srcWidth = Math.Max(1, srcWidth);
             srcHeight = Math.Max(1, srcHeight);
-            destWidth = srcWidth * scale;
-            destHeight = srcHeight * scale;
-            long pixels = (long)destWidth * destHeight;
-            if (pixels <= MaxProcessedPixels)
-                return;
-            double f = Math.Sqrt((double)MaxProcessedPixels / ((long)srcWidth * srcHeight));
-            destWidth = Math.Max(1, (int)(srcWidth * f));
-            destHeight = Math.Max(1, (int)(srcHeight * f));
+            double areaScale = Math.Sqrt(MaxProcessedPixels / ((double)srcWidth * srcHeight));
+            double edgeScale = OcrEngine.MaxImageDimension / (double)Math.Max(srcWidth, srcHeight);
+            double factor = Math.Min(scale, Math.Min(areaScale, edgeScale));
+            destWidth = Math.Max(1, (int)(srcWidth * factor));
+            destHeight = Math.Max(1, (int)(srcHeight * factor));
         }
 
         /// <summary>

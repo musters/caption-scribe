@@ -29,7 +29,12 @@ namespace CaptionScribe.Tests
         public string? LastSuggestedFileName { get; private set; }
 
         public bool ConfirmOkCancel(string title, string message) => ConfirmOkCancelResult;
-        public bool ConfirmYesNo(string title, string message) => ConfirmYesNoResult;
+        public string? Confirmation { get; private set; }
+        public bool ConfirmYesNo(string title, string message)
+        {
+            Confirmation = message;
+            return ConfirmYesNoResult;
+        }
         public Action? BeforeAskSaveCleanup { get; set; }
 
         public SaveCleanup? AskSaveCleanup()

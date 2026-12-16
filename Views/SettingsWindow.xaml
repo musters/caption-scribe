@@ -27,121 +27,127 @@
             </Style.Triggers>
         </Style>
     </Window.Resources>
-    <StackPanel Margin="16">
-        <TextBlock Margin="0,0,0,12" TextWrapping="Wrap" Foreground="#777" FontSize="11"
-                   Text="Defaults come from appsettings.json; your changes are saved per-user. Interval and threshold apply the next time capture starts." />
-
-        <TextBlock Text="Default save folder (blank = ask each time)" />
-        <Grid Margin="0,2,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBox VerticalAlignment="Center" Text="{Binding DefaultSaveDir, UpdateSourceTrigger=PropertyChanged}" />
-            <Button Grid.Column="1" Style="{StaticResource DialogButton}" Content="Browse…" Margin="6,0,0,0" Padding="8,1"
-                    ToolTip="Choose the default save folder" Command="{Binding BrowseDefaultSaveCommand}" />
-        </Grid>
-
-        <TextBlock Text="Autosave folder (blank = default)" />
-        <Grid Margin="0,2,0,4">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBox VerticalAlignment="Center" Text="{Binding AutoSaveDir, UpdateSourceTrigger=PropertyChanged}" />
-            <Button Grid.Column="1" Style="{StaticResource DialogButton}" Content="Browse…" Margin="6,0,0,0" Padding="8,1"
-                    ToolTip="Choose the autosave folder" Command="{Binding BrowseAutoSaveCommand}" />
-        </Grid>
-        <Grid Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBlock VerticalAlignment="Center" Foreground="#777" FontSize="11" TextTrimming="CharacterEllipsis"
-                       Text="{Binding AutoSaveLocation}" ToolTip="{Binding AutoSaveLocation}" />
-            <Button Grid.Column="1" Style="{StaticResource DialogButton}" Content="Clear…" Margin="6,0,0,0" Padding="8,1"
-                    ToolTip="Delete autosaved transcripts and audio except the current scribe" Command="{Binding ClearAutoSaveCommand}" />
-        </Grid>
-
-        <TextBlock Text="Prompt above this autosave file count or 1 GiB" />
-        <TextBox Style="{StaticResource NumberBox}" Text="{Binding AutoSavePromptThreshold, UpdateSourceTrigger=PropertyChanged}" />
-
-        <CheckBox Margin="0,0,0,14" IsChecked="{Binding AutoDeleteOldAutoSaves}"
-                  Content="Automatically delete autosave entries older than 1 month" />
-
-        <TextBlock Text="Autosave interval (minutes)" />
-        <TextBox Style="{StaticResource NumberBox}" Text="{Binding AutoSaveInterval, UpdateSourceTrigger=PropertyChanged}" />
-
-        <TextBlock Text="Capture interval (ms)" />
-        <TextBox Style="{StaticResource NumberBox}" Text="{Binding CaptureInterval, UpdateSourceTrigger=PropertyChanged}" />
-
-        <WrapPanel Margin="0,4,0,0">
-            <CheckBox IsChecked="{Binding RunOnStartup}" Margin="0,0,24,0"
-                      Content="Run Caption Scribe on startup" />
-            <CheckBox IsChecked="{Binding AlwaysOnTop}" Content="Always on Top"
-                      ToolTip="Keep the main window above other windows" />
-        </WrapPanel>
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding FocusSwitch}"
-                  Content="Bring Teams to front while capturing (experimental)" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding RequireTeams}"
-                  Content="Only capture while Teams is in front of the region" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnhanceForOcr}"
-                  Content="Enhance image for OCR (grayscale + contrast)" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding ShowAllOutput}"
-                  Content="Show all output when idle (live capture always shows the last 200 lines)" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding ShowTimestamps}"
-                  Content="Show timestamps (HH:mm:ss)" />
-
-        <CheckBox Margin="20,4,0,0" IsChecked="{Binding TimestampsPerTurn}"
-                  Content="Only at the start of each speaker's turn (less noisy)" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnableDebugLogging}"
-                  Content="Write debug logging (verbose; for troubleshooting)" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnableParticipantCapture}"
-                  Content="Capture a participants image on save (experimental)" />
-
-        <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnableCaptureAudio}"
-                  Content="Capture meeting audio (experimental)" />
-
-        <CheckBox Margin="20,4,0,0" IsChecked="{Binding EnableMicrophoneCapture}"
-                  Content="Record microphone (Windows desktop-app privacy setting)" />
-
-        <TextBlock Text="Audio disk budget (GB)" Margin="20,8,0,0" />
-        <TextBox Margin="20,2,0,8" Style="{StaticResource NumberBox}"
-                 Text="{Binding AudioDiskBudgetGb, UpdateSourceTrigger=PropertyChanged}"
-                 IsEnabled="{Binding EnableCaptureAudio}" />
-
-        <TextBlock Text="Upscale factor (1–4)" Margin="0,12,0,0" />
-        <TextBox Style="{StaticResource NumberBox}" Text="{Binding Upscale, UpdateSourceTrigger=PropertyChanged}" />
-
-        <TextBlock Text="Similarity threshold (0–1)" />
-        <TextBox Style="{StaticResource NumberBox}" Text="{Binding Threshold, UpdateSourceTrigger=PropertyChanged}" />
-
-        <TextBlock Text="Microsoft Teams window title hint" />
-        <Grid Margin="0,2,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBox VerticalAlignment="Center" Text="{Binding Hint, UpdateSourceTrigger=PropertyChanged}" />
-            <Button Grid.Column="1" Style="{StaticResource DialogButton}" Content="Detect" Margin="6,0,0,0" Padding="8,1"
-                    ToolTip="Fill this from the title of the current Teams window" Command="{Binding DetectTeamsTitleCommand}" />
-        </Grid>
-
-        <TextBlock Text="Focus settle delay (ms)" />
-        <TextBox Style="{StaticResource NumberBox}" Text="{Binding Settle, UpdateSourceTrigger=PropertyChanged}" />
-
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-            <Button Style="{StaticResource DialogButton}" Content="Save" Width="90" Margin="0,0,8,0" IsDefault="True"
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Style="{DynamicResource DialogButton}" Content="Save" Width="90" Margin="0,0,8,0" IsDefault="True"
                     ToolTip="Apply and save your settings" Command="{Binding SaveCommand}" />
-            <Button Style="{StaticResource DialogButton}" Content="Cancel" Width="90" IsCancel="True"
+            <Button Style="{DynamicResource DialogButton}" Content="Cancel" Width="90" IsCancel="True"
                     ToolTip="Discard changes" />
         </StackPanel>
-    </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,8,0">
+                <TextBlock Margin="0,0,0,12" TextWrapping="Wrap" Foreground="#777" FontSize="11"
+                           Text="The autosave folder changes with the next scribe. The autosave interval changes when you next press Play." />
+
+                <TextBlock Text="Default save folder (starting location for Save)" />
+                <Grid Margin="0,2,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox VerticalAlignment="Center" Text="{Binding DefaultSaveDir, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Grid.Column="1" Style="{DynamicResource DialogButton}" Content="Browse…" Margin="6,0,0,0" Padding="8,1"
+                            ToolTip="Choose the default save folder" Command="{Binding BrowseDefaultSaveCommand}" />
+                </Grid>
+
+                <TextBlock Text="Autosave folder (blank = default)" />
+                <Grid Margin="0,2,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox VerticalAlignment="Center" Text="{Binding AutoSaveDir, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Grid.Column="1" Style="{DynamicResource DialogButton}" Content="Browse…" Margin="6,0,0,0" Padding="8,1"
+                            ToolTip="Choose the autosave folder" Command="{Binding BrowseAutoSaveCommand}" />
+                </Grid>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock VerticalAlignment="Center" Foreground="#777" FontSize="11" TextTrimming="CharacterEllipsis"
+                               Text="{Binding AutoSaveLocation}" ToolTip="{Binding AutoSaveLocation}" />
+                    <Button Grid.Column="1" Style="{DynamicResource DialogButton}" Content="Clear…" Margin="6,0,0,0" Padding="8,1"
+                            ToolTip="Delete autosaved transcripts and audio except the current scribe" Command="{Binding ClearAutoSaveCommand}" />
+                </Grid>
+
+                <TextBlock Text="Prompt above this autosave file count or 1 GiB" />
+                <TextBox Style="{StaticResource NumberBox}" Text="{Binding AutoSavePromptThreshold, UpdateSourceTrigger=PropertyChanged}" />
+
+                <CheckBox Margin="0,0,0,14" IsChecked="{Binding AutoDeleteOldAutoSaves}"
+                          Content="Automatically delete text autosaves older than 30 days at startup" />
+
+                <TextBlock Text="Autosave interval (minutes)" />
+                <TextBox Style="{StaticResource NumberBox}" Text="{Binding AutoSaveInterval, UpdateSourceTrigger=PropertyChanged}" />
+
+                <TextBlock Text="Capture interval (ms)" />
+                <TextBox Style="{StaticResource NumberBox}" Text="{Binding CaptureInterval, UpdateSourceTrigger=PropertyChanged}" />
+
+                <WrapPanel Margin="0,4,0,0">
+                    <CheckBox IsChecked="{Binding RunOnStartup}" Margin="0,0,24,0"
+                              Content="Run Caption Scribe on startup"
+                              ToolTip="Check and save to register this copy. Missing or outdated startup commands appear unchecked." />
+                    <CheckBox IsChecked="{Binding AlwaysOnTop}" Content="Always on Top"
+                              ToolTip="Keep the main window above other windows" />
+                </WrapPanel>
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding FocusSwitch}"
+                          Content="Bring Teams to front while capturing (experimental)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding RequireTeams}"
+                          Content="Only capture while Teams is in front of the region (OCR only)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnhanceForOcr}"
+                          Content="Enhance image for OCR (grayscale + contrast)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding ShowAllOutput}"
+                          Content="Show all output when idle (live capture always shows the last 200 lines)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding ShowTimestamps}"
+                          Content="Show timestamps (HH:mm:ss)" />
+
+                <CheckBox Margin="20,4,0,0" IsChecked="{Binding TimestampsPerTurn}"
+                          Content="Only at the start of each speaker's turn (less noisy)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnableDebugLogging}"
+                          Content="Write debug logging (verbose; for troubleshooting)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnableParticipantCapture}"
+                          Content="Capture a participants image on save (experimental)" />
+
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding EnableCaptureAudio}"
+                          Content="Capture meeting audio (experimental)" />
+                <TextBlock Margin="20,2,0,0" TextWrapping="Wrap" Foreground="#555"
+                           Text="Uses Teams when available. The default playback device can include other apps." />
+
+                <CheckBox Margin="20,4,0,0" IsChecked="{Binding EnableMicrophoneCapture}"
+                          Content="Record microphone (Windows desktop-app privacy setting)" />
+
+                <TextBlock Text="Audio disk budget (GB)" Margin="20,8,0,0" />
+                <TextBox Margin="20,2,0,8" Style="{StaticResource NumberBox}"
+                         Text="{Binding AudioDiskBudgetGb, UpdateSourceTrigger=PropertyChanged}"
+                         IsEnabled="{Binding EnableCaptureAudio}" />
+
+                <TextBlock Text="Upscale factor (1–4)" Margin="0,12,0,0" />
+                <TextBox Style="{StaticResource NumberBox}" Text="{Binding Upscale, UpdateSourceTrigger=PropertyChanged}" />
+
+                <TextBlock Text="Similarity threshold (0–1)" />
+                <TextBox Style="{StaticResource NumberBox}" Text="{Binding Threshold, UpdateSourceTrigger=PropertyChanged}" />
+
+                <TextBlock Text="Microsoft Teams window title hint" />
+                <Grid Margin="0,2,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox VerticalAlignment="Center" Text="{Binding Hint, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Grid.Column="1" Style="{DynamicResource DialogButton}" Content="Detect" Margin="6,0,0,0" Padding="8,1"
+                            ToolTip="Fill this from the title of the current Teams window" Command="{Binding DetectTeamsTitleCommand}" />
+                </Grid>
+
+                <TextBlock Text="Focus settle delay (ms)" />
+                <TextBox Style="{StaticResource NumberBox}" Text="{Binding Settle, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
 </Window>

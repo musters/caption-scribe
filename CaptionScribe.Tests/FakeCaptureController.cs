@@ -15,6 +15,8 @@ namespace CaptionScribe.Tests
         public bool IsRunning { get; set; }
         public bool HasRecordedAudio => AudioWavPath != null || MicWavPath != null;
         public bool IsAudioCapturing { get; set; }
+        public PlaybackSource Playback { get; set; }
+        public bool IsMicCapturing { get; set; }
         public bool AudioFailed { get; set; }
         private AudioStopReason _audioStopReason;
         public AudioStopReason AudioStopReason
@@ -32,7 +34,6 @@ namespace CaptionScribe.Tests
         public int StopCalls { get; private set; }
         public int ClearCalls { get; private set; }
         public int ApplySettingsCalls { get; private set; }
-        public int FlushAudioForExportCalls { get; private set; }
         public CaptureRegion? UpdatedRegion { get; private set; }
 
         public string TranscriptText { get; set; } = "";
@@ -44,7 +45,15 @@ namespace CaptionScribe.Tests
 
         public void Start() { StartCalls++; IsRunning = true; }
         public void Stop() { StopCalls++; IsRunning = false; }
-        public void ClearTranscript() { ClearCalls++; TranscriptLineCount = 0; }
+        public bool CanFinalize { get; set; } = true;
+        public bool ClearTranscript(Action? resetParticipants = null)
+        {
+            ClearCalls++;
+            if (!CanFinalize) return false;
+            TranscriptLineCount = 0;
+            resetParticipants?.Invoke();
+            return true;
+        }
         public void UpdateRegion(CaptureRegion region) => UpdatedRegion = region;
         public void ApplySettings() => ApplySettingsCalls++;
 
@@ -52,9 +61,11 @@ namespace CaptionScribe.Tests
         public string GetTranscriptTailText(int maxLines) => TranscriptText;
         public IReadOnlyList<TimedLine> GetTimedTranscript() => TimedLines;
         public IReadOnlyList<TimedLine> GetTimedTail(int maxLines) => TimedLines;
-        public TranscriptSnapshot GetExportSnapshot()
-            => new(TimedLines, TranscriptText, SessionStartedAt ?? DateTime.Now, AudioWavPath, MicWavPath) { AudioBudget = AudioBudget };
-        public void FlushAudioForExport() => FlushAudioForExportCalls++;
+        public TranscriptSnapshot GetExportSnapshot(IParticipantCollector? participants = null)
+            => new(TimedLines, TranscriptText, SessionStartedAt ?? DateTime.Now, AudioWavPath, MicWavPath) {
+                AudioBudget = AudioBudget,
+                Participants = participants?.Snapshot() ?? Array.Empty<Participant>()
+            };
         public string GetCaptureDiagnostics() => CaptureDiagnostics;
 
         public void RaiseTranscriptUpdated() => TranscriptUpdated?.Invoke(this, EventArgs.Empty);
@@ -96,7 +107,7 @@ namespace CaptionScribe.Tests
         public ManualResetEventSlim? Entered { get; set; }
         public ManualResetEventSlim? BlockUntil { get; set; }
 
-        public void Write(string path, string content)
+        public void Write(string path, string content, bool overwrite = false)
         {
             Entered?.Set();
             BlockUntil?.Wait();

@@ -174,13 +174,14 @@ namespace CaptionScribe.Tests
         // ---- clear / new ----
 
         [Fact]
-        public void NewScribe_ClearsTranscript_WhenConfirmed()
+        public async Task NewScribe_ClearsTranscript_WhenConfirmed()
         {
             var ctx = new Ctx();
             ctx.Dialogs.ConfirmOkCancelResult = true;
             var vm = ctx.Build();
 
             vm.NewScribeCommand.Execute(null);
+            await AwaitBusy(vm);
 
             Assert.Equal(1, ctx.Controller.ClearCalls);
         }
@@ -198,7 +199,7 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
-        public void Clear_ClearsTranscript_WhenConfirmed()
+        public async Task Clear_ClearsTranscript_WhenConfirmed()
         {
             var ctx = new Ctx();
             ctx.Controller.TranscriptLineCount = 5;
@@ -206,8 +207,28 @@ namespace CaptionScribe.Tests
             var vm = ctx.Build();
 
             vm.ClearCommand.Execute(null);
+            await AwaitBusy(vm);
 
             Assert.Equal(1, ctx.Controller.ClearCalls);
+        }
+
+        [Fact]
+        public async Task Clear_FailedAutosaveKeepsTranscriptAndRosterForRetry()
+        {
+            var ctx = new Ctx();
+            ctx.Controller.TranscriptLineCount = 2;
+            ctx.Controller.CanFinalize = false;
+            var vm = ctx.Build();
+            vm.ClearCommand.Execute(null);
+            await AwaitBusy(vm);
+            Assert.Equal("Autosave failed", ctx.Dialogs.LastInfoTitle);
+            Assert.True(vm.HasContent);
+            Assert.Equal(0, ctx.Participants.ResetCalls);
+            ctx.Controller.CanFinalize = true;
+            vm.ClearCommand.Execute(null);
+            await AwaitBusy(vm);
+            Assert.False(vm.HasContent);
+            Assert.Equal(1, ctx.Participants.ResetCalls);
         }
 
         // ---- copy / about / diagnostics / highlight ----
@@ -759,6 +780,67 @@ namespace CaptionScribe.Tests
             Assert.True(vm.IsCapturing);
         }
 
+        [Theory]
+        [InlineData(true, "meeting.txt")]
+        [InlineData(false, "meeting-Participants.png")]
+        [InlineData(true, "meeting.m4a")]
+        [InlineData(false, "meeting.wav")]
+        public async Task Save_DecliningActualReplacementLeavesAllFilesIntact(bool grouped, string existing)
+        {
+            var dir = Directory.CreateTempSubdirectory();
+            try
+            {
+                var ctx = new Ctx();
+                var start = new DateTime(2026, 8, 26, 9, 30, 0);
+                ctx.Controller.SessionStartedAt = start;
+                ctx.Controller.TranscriptText = "new";
+                ctx.Controller.TranscriptLineCount = 1;
+                ctx.Controller.AudioWavPath = Path.Combine(dir.FullName, "input.wav");
+                using (var writer = new PcmWavWriter(ctx.Controller.AudioWavPath, 8000, 1))
+                    writer.Write(new byte[160]);
+                ctx.Settings.EnableParticipantCapture = true;
+                ctx.Participants.Count = 1;
+                ctx.Dialogs.GroupInFolderResult = grouped;
+                ctx.Dialogs.ConfirmYesNoResult = false;
+                ctx.Dialogs.SaveFilePathResult = Path.Combine(dir.FullName, "meeting.txt");
+                string folder = grouped ? dir.CreateSubdirectory("2026-08-26-Meeting-09-30-Test").FullName : dir.FullName;
+                string old = Path.Combine(folder, existing);
+                File.WriteAllText(old, "old");
+
+                Assert.False(await ctx.Build().SaveAsync());
+                Assert.Contains(old, ctx.Dialogs.Confirmation);
+                Assert.Equal("old", File.ReadAllText(old));
+                Assert.Equal(0, ctx.Files.Writes);
+                Assert.Equal(0, ctx.Participants.WriteCalls);
+                Assert.Equal(2, dir.GetFiles("*", SearchOption.AllDirectories).Length);
+            }
+            finally { dir.Delete(true); }
+        }
+
+        [Fact]
+        public async Task Stop_FailedParticipantImagePreservesRosterAndRetryUsesSnapshot()
+        {
+            var ctx = new Ctx();
+            ctx.Controller.IsRunning = true;
+            ctx.Controller.TranscriptLineCount = 1;
+            ctx.Controller.TranscriptText = "words";
+            ctx.Settings.EnableParticipantCapture = true;
+            ctx.Participants.Count = 2;
+            ctx.Participants.FailWrite = true;
+            ctx.Dialogs.SaveFilePathResult = @"C:\out\meeting.txt";
+            var vm = ctx.Build();
+            vm.StopCommand.Execute(null);
+            await AwaitBusy(vm);
+            Assert.Equal("Participants image", ctx.Dialogs.LastInfoTitle);
+            Assert.Equal(0, ctx.Controller.ClearCalls);
+            Assert.Equal(0, ctx.Participants.ResetCalls);
+            ctx.Participants.FailWrite = false;
+            ctx.Dialogs.BeforeAskSaveCleanup = () => ctx.Participants.Count = 3;
+            Assert.True(await vm.SaveAsync());
+            Assert.Equal(2, ctx.Participants.WriteCalls);
+            Assert.Contains("2 participants", ctx.Participants.LastTitle);
+        }
+
         // ---- participants capture wiring ----
 
         [Fact]
@@ -869,19 +951,20 @@ namespace CaptionScribe.Tests
         }
 
         [Fact]
-        public void NewScribe_ResetsParticipants_WhenConfirmed()
+        public async Task NewScribe_ResetsParticipants_WhenConfirmed()
         {
             var ctx = new Ctx();
             ctx.Dialogs.ConfirmOkCancelResult = true;
             var vm = ctx.Build();
 
             vm.NewScribeCommand.Execute(null);
+            await AwaitBusy(vm);
 
             Assert.Equal(1, ctx.Participants.ResetCalls);
         }
 
         [Fact]
-        public void Clear_ResetsParticipants_WhenConfirmed()
+        public async Task Clear_ResetsParticipants_WhenConfirmed()
         {
             var ctx = new Ctx();
             ctx.Controller.TranscriptLineCount = 5;
@@ -889,6 +972,7 @@ namespace CaptionScribe.Tests
             var vm = ctx.Build();
 
             vm.ClearCommand.Execute(null);
+            await AwaitBusy(vm);
 
             Assert.Equal(1, ctx.Participants.ResetCalls);
         }
@@ -954,6 +1038,91 @@ namespace CaptionScribe.Tests
             Assert.Equal("Capturing captions and audio… Press Spacebar to Pause.", vm.StatusText);
             Assert.True(vm.IsAudioMeterVisible);
             Assert.True(vm.IsAudioMeterLive);
+        }
+
+        [Theory]
+        [InlineData(PlaybackSource.Teams, true, "Teams + mic")]
+        [InlineData(PlaybackSource.DefaultDevice, false, "default playback device")]
+        [InlineData(PlaybackSource.None, true, "microphone only")]
+        public void Status_IdentifiesActualAudioSource(PlaybackSource playback, bool mic, string source)
+        {
+            var ctx = new Ctx();
+            ctx.Settings.EnableCaptureAudio = true;
+            ctx.Controller.IsRunning = ctx.Controller.IsAudioCapturing = true;
+            ctx.Controller.Playback = playback;
+            ctx.Controller.IsMicCapturing = mic;
+            Assert.Contains(source, ctx.Build().StatusText);
+        }
+
+        [Fact]
+        public async Task TranscriptRefresh_PublishesFinalChangeWithoutAnotherEvent()
+        {
+            await RunOnDispatcher(() =>
+            {
+                var ctx = new Ctx();
+                ctx.Controller.IsRunning = true;
+                var vm = ctx.Build();
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                void Drain() => dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+                ctx.Controller.TranscriptText = "first";
+                ctx.Controller.RaiseTranscriptUpdated();
+                Drain();
+                ctx.Controller.TranscriptText = "last";
+                ctx.Controller.RaiseTranscriptUpdated();
+                Drain();
+                Assert.True(SpinWait.SpinUntil(() =>
+                {
+                    Drain();
+                    return vm.TranscriptText == "last";
+                }, TimeSpan.FromSeconds(3)));
+                ctx.Controller.IsRunning = false;
+                ctx.Controller.RaiseCaptureStateChanged();
+                Drain();
+                Assert.True(vm.PlayCommand.CanExecute(null));
+                ctx.Controller.IsRunning = true;
+                ctx.Controller.RaiseCaptureStateChanged();
+                Drain();
+                Assert.True(vm.PauseCommand.CanExecute(null));
+            });
+        }
+
+        [Theory]
+        [InlineData(768, 1.0)]
+        [InlineData(1080, 1.25)]
+        public async Task Settings_ScrollsFieldsWhileButtonsRemainVisible(int height, double scale)
+        {
+            await RunOnDispatcher(() =>
+            {
+                var window = new Views.SettingsWindow();
+                try
+                {
+                    var panel = Assert.IsType<System.Windows.Controls.DockPanel>(window.Content);
+                    var size = new System.Windows.Size(640, height / scale - 100);
+                    panel.Measure(size);
+                    panel.Arrange(new System.Windows.Rect(size));
+                    panel.UpdateLayout();
+                    var buttons = Assert.IsType<System.Windows.Controls.StackPanel>(panel.Children[0]);
+                    var scroll = Assert.IsType<System.Windows.Controls.ScrollViewer>(panel.Children[1]);
+                    Assert.True(scroll.ScrollableHeight > 0);
+                    Assert.True(buttons.ActualHeight > 0);
+                    Assert.True(buttons.TranslatePoint(new System.Windows.Point(0, buttons.ActualHeight), panel).Y <= size.Height);
+                }
+                finally { window.Close(); }
+            });
+        }
+
+        private static Task RunOnDispatcher(Action test)
+        {
+            var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try { test(); result.SetResult(); }
+                catch (Exception ex) { result.SetException(ex); }
+                finally { System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return result.Task;
         }
 
         [Fact]
